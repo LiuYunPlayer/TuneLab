@@ -11,9 +11,12 @@ namespace TuneLab.Extensions;
 //   Language：取宿主当前语言（实时读，切语言靠重启生效）。
 //   GetLogger：按调用者所属 ALC 名（= 插件包目录名，由 PluginLoadContext 设定、插件改不了）自动加前缀，
 //              转发进宿主既有 sink。内置 / Default ALC 归 "host"。
+//   Playback：音频引擎播放状态的快照（PlaybackState）。
 internal sealed class TuneLabContextGlobal : ITuneLabContext
 {
     public string Language => TranslationManager.CurrentLanguage.Value;
+
+    public IPlayback Playback { get; } = PlaybackState.FromAudioEngine();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public ILogger GetLogger() => new PrefixedLogger(ResolveCallerScope(Assembly.GetCallingAssembly()));

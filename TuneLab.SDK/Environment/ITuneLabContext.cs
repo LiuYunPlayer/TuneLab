@@ -10,4 +10,7 @@ public interface ITuneLabContext
     // 取日志器：前缀由宿主按调用者所属 ALC（= 插件包）自动判定，插件无法伪造。
     // 模块级子标签是消息格式问题（插件自己在消息里拼即可），不进协议。
     ILogger GetLogger();
+
+    // 播放状态（播没播、播到哪），见 IPlayback。
+    IPlayback Playback { get; }
 }

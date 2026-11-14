@@ -43,7 +43,7 @@ Package level (top level):
 |---|---|---|
 | `1.0` | TuneLab 2.0.0 | Everything the V1 SDK shipped with |
 | `1.1` | TuneLab 2.1.0 | Path picker controls (`PathPickerConfig` / `FileTypeFilter`), multiline text boxes (`TextBoxConfig.WithMultiline`) |
-| `1.2` | Not released yet | Tag groups (`TagConfig` / `TagItem`), buttons (`ButtonConfig` / `IButtonClickContext` / `IDialogService` / `IProgressReporter`, see §9), declaration invalidation (`InvalidatePart` / `InvalidateNotes` with the matching `PartId` / note `Id`, see §5.2), groups and separators in `+` menus and drop-downs (`AddableElement` / `AddableKey` groups, `Separator`, `ComboBoxItem.Separator`), controller visibility for automation tracks and timeline lane canvases (`ControllerVisibility` / `WithVisibility`, including value-only `Never` and the shell `Create()`), value-only properties (`ValueOnlyConfig`); plus the **experimental** canvas (`CanvasConfig` / `TimelineCanvasConfig` / `ICanvasControl` / `ICanvasHost` / `ITimelineCanvasHost` / `ICanvasTimeAxis` / `ICanvasDrawing` / `CanvasImage` and their event types, see §10) |
+| `1.2` | Not released yet | Tag groups (`TagConfig` / `TagItem`), buttons (`ButtonConfig` / `IButtonClickContext` / `IDialogService` / `IProgressReporter`, see §9), declaration invalidation (`InvalidatePart` / `InvalidateNotes` with the matching `PartId` / note `Id`, see §5.2), groups and separators in `+` menus and drop-downs (`AddableElement` / `AddableKey` groups, `Separator`, `ComboBoxItem.Separator`), controller visibility for automation tracks and timeline lane canvases (`ControllerVisibility` / `WithVisibility`, including value-only `Never` and the shell `Create()`), value-only properties (`ValueOnlyConfig`), playback state (`ITuneLabContext.Playback` / `IPlayback`, see §10.8); plus the **experimental** canvas (`CanvasConfig` / `TimelineCanvasConfig` / `ICanvasControl` / `ICanvasHost` / `ITimelineCanvasHost` / `ICanvasTimeAxis` / `ICanvasDrawing` / `CanvasImage` and their event types, see §10) |
 
 Plugin level (describing "what this package provides"). **Identity is inlined into the manifest**: one entry = one concrete registrable capability, carrying its own identity (engine id / file extension) + the full name of the implementing class. After reading the manifest the host knows what the plugin provides without loading assemblies and reflecting.
 
@@ -1467,6 +1467,44 @@ public IReadOnlyOrderedMap<PropertyKey, TimelineLaneCanvasConfig> GetTimelineLan
 Reference implementation: `tests/plugins/V1.Voice/TimelineDemoCanvas.cs` ("Markers": cells placed on tick × pitch, aligned with the piano keys;
 an origin line; add / drag / delete all report the affected half-beats before committing; the session subscribes to `RangeModified` and dirties only
 the intersecting chunks).
+
+### 10.8 Following playback: playback state (`TuneLabContext.Global.Playback`)
+
+Visuals that change with playback (a video lane, a portrait that moves with the singing, a readout at the playhead) read
+`TuneLabContext.Global.Playback` (`IPlayback`, host-implemented, one global instance):
+
+```csharp
+public interface IPlayback
+{
+    IReadOnlyNotifiableProperty<bool> IsPlaying { get; }   // whether it is playing
+    IReadOnlyNotifiableProperty<double> Time { get; }      // playhead position, global seconds (project start = 0)
+}
+```
+
+- **Read-only**: play, pause and seek are not here — they belong to the user (or the action surface's `transport.*`).
+- **Time is in global seconds**, the same scale as note times on the synthesis side and `ICanvasTimeAxis.SecondToX`: the playhead is at
+  `SecondToX(Time.Value)`; the time relative to the part origin is `Time.Value - TimeAxis.TimeConverter.ToSeconds([0])[0]`.
+- **Notified on the UI thread** (the same thread as canvas callbacks); `WillModify` reads the old value, `Modified` the new one.
+- **Not throttled**: while playing, `Time` advances once per audio buffer — a few dozen times a second, varying with buffer size and sample rate,
+  with no guaranteed rate. Keep handlers light (swap a frame, `Invalidate`) and throttle yourself if you need less; don't time things by the gap
+  between notifications — read `Time`. While stopped, `Time` changes only on a seek.
+- Without an audio engine (e.g. the command line) it stays at 0 seconds with `IsPlaying` false and never notifies.
+- **Subscribe at plugin level, not on the control instance**: a canvas control gets no "instance discarded" callback (§10.3), so a subscription made
+  in the instance can never be removed — every rebuild adds another, and old instances stay alive with their resources. Subscribe once in the
+  plugin, hold weak references to the instances, and forward notifications to the live ones; a discarded instance not yet collected is harmless
+  (`Invalidate` on a discarded instance does nothing).
+- Don't redraw while the frame number hasn't changed: one frame can see several `Time` notifications during playback.
+- **Several canvases showing the same video** (say a player in the sidebar and a filmstrip in the parameter area): don't make the canvases
+  sync each other; split it into three layers, each shared on its own. Which video is data: put it in ordinary properties (e.g. a path and a
+  start time in the part properties); each canvas reads it from the declaration view and its factory captures it (change the value and the
+  host re-declares, so every place updates together). The decoder and frames are heavy resources: keep them in a plugin-level cache shared per
+  file (§10.3); canvases fetch and draw in each `Render` without holding images, and the cache `Dispose`s on eviction (a frame already drawn
+  is unaffected). Where playback is comes from `Playback`. A plain canvas has no time axis and doesn't know where the part is, so align
+  everything to global seconds (video time = `Time` − start).
+
+Reference implementation: `tests/plugins/V1.Voice/VideoSource.cs`, `VideoPlayerCanvas.cs`, `VideoStripCanvas.cs` ("Video Path" / "Video Start (s)"
+plus the player canvas "Video" in the part properties, and the "Video Strip" filmstrip in the parameter area; frames are generated, no decoder
+library; plugin-level subscription with weak references, plugin-level frame cache).
 
 ## 11. Packaging, Installation, Uninstallation
 

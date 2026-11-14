@@ -25,7 +25,7 @@
 - `version` (string) — semver，默认 `"1.0.0"`。
 - `author` (string)、`description` (string) — 展示在扩展侧边栏：`author` 显示在卡片上，`description` 在卡片悬浮 tooltip 里（详情窗头部也有）。`description` 讲的是**整个包**；具体某个能力是什么，写在该条目自己的 `introduction` 里；这句绝不顶替它。
 - `icon` (string, 选填) — 包内相对路径的图标，位图（`.png`/`.jpg` 等）或矢量（`.svg`）均可，在侧边栏卡片**原样展示**（宿主不加背景/不裁圆角，圆角与透明由图标自定）；建议方形（≥64×64）。省略则用名称首字母占位。
-- `sdk-version` (string, 含代码插件**必填**) — 宿主校验「插件要求 ≤ 宿主提供」。写你实际用到的那一档：`"1.0"`（TuneLab 2.0.0 起，V1 初始面）；`"1.1"`（TuneLab 2.1.0 起，新增 `PathPickerConfig`/`FileTypeFilter` 与 `TextBoxConfig.WithMultiline`）；`"1.2"`（尚未发布：`TagConfig`/`TagItem`、`ButtonConfig` 与 `IDialogService`/`IProgressReporter`、声明失效 `InvalidatePart`/`InvalidateNotes` 及 `PartId`/note `Id`、`+` 菜单与下拉的分组/`Separator`；以及实验中的画布 `CanvasConfig` / `TimelineCanvasConfig` 一族）。写高了只会被老宿主跳过，换不来任何东西。
+- `sdk-version` (string, 含代码插件**必填**) — 宿主校验「插件要求 ≤ 宿主提供」。写你实际用到的那一档：`"1.0"`（TuneLab 2.0.0 起，V1 初始面）；`"1.1"`（TuneLab 2.1.0 起，新增 `PathPickerConfig`/`FileTypeFilter` 与 `TextBoxConfig.WithMultiline`）；`"1.2"`（尚未发布：`TagConfig`/`TagItem`、`ButtonConfig` 与 `IDialogService`/`IProgressReporter`、声明失效 `InvalidatePart`/`InvalidateNotes` 及 `PartId`/note `Id`、`+` 菜单与下拉的分组/`Separator`、播放状态 `ITuneLabContext.Playback`/`IPlayback`；以及实验中的画布 `CanvasConfig` / `TimelineCanvasConfig` 一族）。写高了只会被老宿主跳过，换不来任何东西。
 
 插件级字段（一个条目 = 一个具体能力，身份内联）。单插件写在顶层；多插件放进 `extensions[]` 数组的每个元素：
 - `type` (string, **必填**) — `"format"` | `"voice"` | `"instrument"` | `"effect"` | 资源类（如 `"voicebank"`）。**方向不进 type**：format 恒为一个值，读写各认哪些后缀由下面三个字段说。宿主不认识的 type 若还声明了 `assembly`/`class`，会被判为「本宿主不支持的插件类型」而跳过。
@@ -267,6 +267,13 @@ public interface IEffectSynthesisPropertyContext { IReadOnlyList<IEffectSynthesi
 - 合成侧：上下文 `IReadOnlyMap<string, ISynthesisTimelineLaneCanvas> TimelineLaneCanvases`（三类上下文，只含当前声明的）；`ISynthesisTimelineLaneCanvas { PropertyValue Value; ITimeConverter TimeConverter; IActionEvent<double,double> RangeModified }`（RangeModified 全局秒、每段一次；无范围写入与宿主写入（脚本/agent）= (-∞,+∞)）。快照 `TimelineLaneCanvases`：`SynthesisTimelineLaneCanvasSnapshot { Value; TimeConverter }`（发布后加的字段、默认空表）。效果器由宿主按区间相交标脏。
 - part 操作（这一版）：移动不改；拆分=两半各拿整值；合并=逐 id 保留按时间顺序第一个有它的 part 的值；选区复制粘贴不带；part 预设整值带上（声明了的每条，应用时替换、预设里没有的删掉存值、None=全删）。孤儿数据保留（不显示、不合成）。工程 DTO：`MidiPartInfo.TimelineLaneCanvases` / `EffectInfo.TimelineLaneCanvases`（`Map<string, TimelineLaneCanvasInfo { double Offset; PropertyValue Value }>`，Offset=值的原点在 part 里的 tick），导出到别的格式会丢。
 - 参照实现 `tests/plugins/V1.Voice/TimelineDemoCanvas.cs`。
+
+### 播放状态 IPlayback（命名空间 `TuneLab.SDK`）
+- `TuneLabContext.Global.Playback` → `IPlayback { IReadOnlyNotifiableProperty<bool> IsPlaying; IReadOnlyNotifiableProperty<double> Time }`（宿主实现、插件勿实现、全局一份）。只读：播放/暂停/跳转不在 SDK（归动作面 `transport.*`）。
+- `Time`=全局秒（工程起点 0），与 `ICanvasTimeAxis.SecondToX`、合成侧音符时间同口径；相对 part 原点 = `Time.Value - TimeAxis.TimeConverter.ToSeconds([0])[0]`。
+- UI 线程通知；`WillModify` 读旧值、`Modified` 读新值。不限频：播放中每个音频缓冲一次（约每秒几十次、不保证），停止时只在跳转时变；别按通知间隔计时。无音频引擎（命令行）恒为 0 / false、不通知。
+- 画布控件没有实例作废回调 → 订阅放插件级、弱引用实例转发（实例里订阅退不掉、会泄漏）。帧号没变别重画。
+- 多块画布显示同一视频：视频源放普通属性（声明时各自读、工厂捕获，改值宿主重新声明）；解码与帧放插件级缓存按文件共享，Render 现取现画不持有图、淘汰即 Dispose；统一按全局秒对齐（普通画布不知道 part 位置）。参照 `tests/plugins/V1.Voice/VideoSource.cs` / `VideoPlayerCanvas.cs` / `VideoStripCanvas.cs`。
 
 ### 扩展设置（IExtensionSettings，命名空间 `TuneLab.SDK`）
 > per-extension（per 能力实现者，如每个 voice/effect 引擎一份；安装包 ExtensionPackage 可含多个 extension）、随宿主持久化、跨工程共享的设置（API key / 模型路径 / 设备等）。**opt-in**：能力实现类**额外实现** `IExtensionSettings` 即接入；宿主 `x is IExtensionSettings` 探测，在「设置 > 扩展」分页渲染、按 extension 落盘、运行时回喂。

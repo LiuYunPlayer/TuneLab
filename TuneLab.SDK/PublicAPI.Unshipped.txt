@@ -147,6 +147,10 @@ TuneLab.SDK.CanvasKeyEvent
 TuneLab.SDK.CanvasKeyEvent.IsRepeat.get -> bool
 TuneLab.SDK.CanvasKeyEvent.Key.get -> TuneLab.SDK.CanvasKey
 TuneLab.SDK.CanvasKeyEvent.Modifiers.get -> TuneLab.SDK.CanvasModifierKeys
+TuneLab.SDK.IPlayback
+TuneLab.SDK.IPlayback.IsPlaying.get -> TuneLab.Foundation.IReadOnlyNotifiableProperty<bool>!
+TuneLab.SDK.IPlayback.Time.get -> TuneLab.Foundation.IReadOnlyNotifiableProperty<double>!
+TuneLab.SDK.ITuneLabContext.Playback.get -> TuneLab.SDK.IPlayback!
 TuneLab.SDK.TimelineCanvasConfig.ShownByDefault.get -> bool
 TuneLab.SDK.TimelineCanvasConfig.WithShownByDefault(bool shown) -> TuneLab.SDK.TimelineCanvasConfig!
 TuneLab.SDK.CanvasLineCap

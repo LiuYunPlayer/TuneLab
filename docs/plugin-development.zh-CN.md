@@ -43,7 +43,7 @@
 |---|---|---|
 | `1.0` | TuneLab 2.0.0 | V1 SDK 的全部初始面 |
 | `1.1` | TuneLab 2.1.0 | 路径选择控件（`PathPickerConfig` / `FileTypeFilter`）、多行文本框（`TextBoxConfig.WithMultiline`） |
-| `1.2` | 尚未发布 | 标签组（`TagConfig` / `TagItem`）、按钮（`ButtonConfig` / `IButtonClickContext` / `IDialogService` / `IProgressReporter`，见 §9）、声明失效（`InvalidatePart` / `InvalidateNotes` 及配套的 `PartId` / note `Id`，见 §5.2）、`+` 菜单与下拉的分组和分隔线（`AddableElement` / `AddableKey` 分组、`Separator`、`ComboBoxItem.Separator`）、自动化轨与时间轴 lane 画布的控件可见性（`ControllerVisibility` / `WithVisibility`，含只传值的 `Never` 与空壳 `Create()`）、只传值的属性（`ValueOnlyConfig`）；以及**实验中**的画布（`CanvasConfig` / `TimelineCanvasConfig` / `ICanvasControl` / `ICanvasHost` / `ITimelineCanvasHost` / `ICanvasTimeAxis` / `ICanvasDrawing` / `CanvasImage` 及其事件类型，见 §10） |
+| `1.2` | 尚未发布 | 标签组（`TagConfig` / `TagItem`）、按钮（`ButtonConfig` / `IButtonClickContext` / `IDialogService` / `IProgressReporter`，见 §9）、声明失效（`InvalidatePart` / `InvalidateNotes` 及配套的 `PartId` / note `Id`，见 §5.2）、`+` 菜单与下拉的分组和分隔线（`AddableElement` / `AddableKey` 分组、`Separator`、`ComboBoxItem.Separator`）、自动化轨与时间轴 lane 画布的控件可见性（`ControllerVisibility` / `WithVisibility`，含只传值的 `Never` 与空壳 `Create()`）、只传值的属性（`ValueOnlyConfig`）、播放状态（`ITuneLabContext.Playback` / `IPlayback`，见 §10.8）；以及**实验中**的画布（`CanvasConfig` / `TimelineCanvasConfig` / `ICanvasControl` / `ICanvasHost` / `ITimelineCanvasHost` / `ICanvasTimeAxis` / `ICanvasDrawing` / `CanvasImage` 及其事件类型，见 §10） |
 
 插件级（描述「这个包提供什么」）。**身份内联进 manifest**：一个条目 = 一个具体可注册能力，自带身份（引擎 id / 文件扩展名）+ 实现类全名。宿主读完 manifest 即知插件提供什么、无需加载程序集反射。
 
@@ -1414,6 +1414,38 @@ public IReadOnlyOrderedMap<PropertyKey, TimelineLaneCanvasConfig> GetTimelineLan
 
 参考实现：`tests/plugins/V1.Voice/TimelineDemoCanvas.cs`（「Markers」：落在 tick × 音高上的标记格，与琴键对齐；画原点线；加 / 拖 / 删都在提交前
 报受影响的半拍；会话订阅 `RangeModified` 只标脏相交的块）。
+
+### 10.8 跟随播放：播放状态（`TuneLabContext.Global.Playback`）
+
+随播放变化的画面（视频轨、随演唱动的立绘、播放头处的读数）读 `TuneLabContext.Global.Playback`（`IPlayback`，宿主实现，全局一份）：
+
+```csharp
+public interface IPlayback
+{
+    IReadOnlyNotifiableProperty<bool> IsPlaying { get; }   // 是否正在播放
+    IReadOnlyNotifiableProperty<double> Time { get; }      // 播放头位置，全局秒（工程起点为 0）
+}
+```
+
+- **只读**：播放、暂停、跳转不在这里，这些是用户（或动作面的 `transport.*`）的事。
+- **时间单位是全局秒**，与合成侧音符时间、`ICanvasTimeAxis.SecondToX` 同一口径：画播放头就是 `SecondToX(Time.Value)`；
+  相对 part 原点的时间 = `Time.Value - TimeAxis.TimeConverter.ToSeconds([0])[0]`。
+- **通知在 UI 线程**（与画布回调同一个线程），`WillModify` 里读到旧值、`Modified` 里读到新值。
+- **不限频**：播放中每个音频缓冲推进一次 `Time`，约每秒几十次，频率随缓冲大小与采样率变化、不做保证。处理要轻（换帧、`Invalidate`），
+  要更低的频率自己限；别拿两次通知的间隔计时，要时间就读 `Time`。停止时 `Time` 只在跳转时变。
+- 没有音频引擎时（如命令行）停在 0 秒、`IsPlaying` 为 false，永不通知。
+- **订阅放在插件级，别挂在控件实例上**：画布控件没有"实例作废"的回调（§10.3），在实例里订阅就退不掉，每次重建都多挂一个、
+  旧实例连同它的资源一直被拽着。插件里订一次，弱引用各个实例、通知来了转给还活着的那些；已作废但还没回收的实例收到也无害
+  （作废实例的 `Invalidate` 不生效）。
+- 帧号没变就别重画：播放中一帧里会收到好几次 `Time` 通知。
+- **几块画布显示同一个视频**（如侧栏一个播放器、参数区一条胶片条）：别让画布之间互相同步，分三层各自共享——
+  选哪个视频是数据，放进普通属性（如 part 属性里的路径与起点），各画布在声明时从声明视图读、交给工厂捕获（改了值宿主重新声明，
+  几处同时更新）；解码器与帧是重资源，放插件级缓存、按文件共享（§10.3），画布每次 `Render` 现取现画、不持有图片，缓存淘汰时
+  直接 `Dispose`（已经画出去的那一帧不受影响）；播到哪就是这里的 `Playback`。普通画布没有时间轴、不知道 part 在哪，
+  所以几处统一按全局秒对齐（视频时间 = `Time` − 起点）。
+
+参考实现：`tests/plugins/V1.Voice/VideoSource.cs`、`VideoPlayerCanvas.cs`、`VideoStripCanvas.cs`（part 属性里的「Video Path」/
+「Video Start (s)」+ 播放器画布「Video」，参数区的胶片条「Video Strip」；画面由程序生成、不带解码库；插件级订阅 + 弱引用、插件级帧缓存）。
 
 ## 11. 打包、安装、卸载
 

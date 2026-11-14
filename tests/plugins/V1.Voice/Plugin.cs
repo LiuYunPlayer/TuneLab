@@ -115,10 +115,14 @@ public sealed class TestVoiceEngine : IVoiceSynthesisEngine
     }
 
     // 时间轴 lane 画布：一条贯穿 part 的标记轨（见 TimelineDemoCanvas），排在标签栏里本声源的自动化轨后面。值从声明视图取。
+    // 另一条是视频胶片条（见 VideoStripCanvas）：视频源从 part 属性读（与侧栏的播放器共用，见 VideoSource），不存值。
     public IReadOnlyOrderedMap<PropertyKey, TimelineLaneCanvasConfig> GetTimelineLaneCanvasConfigs(IVoiceSynthesisPartPropertyContext context)
     {
         var value = context.Parts.Count > 0 && context.Parts[0].TimelineLaneCanvases.TryGetValue(TimelineDemoCanvas.Id, out var stored) ? stored : PropertyValue.Null;
-        return new OrderedMap<PropertyKey, TimelineLaneCanvasConfig> { { (TimelineDemoCanvas.Id, "Markers"), TimelineDemoCanvas.Config(value) } };
+        return new OrderedMap<PropertyKey, TimelineLaneCanvasConfig> {
+            { (TimelineDemoCanvas.Id, "Markers"), TimelineDemoCanvas.Config(value) },
+            { (VideoStripCanvas.Id, "Video Strip"), VideoStripCanvas.Config(VideoSourceOf(context)) },
+        };
     }
 
     // 合成参数回显轨（只读）：恒声明一条 energy 回显轨（分段形、DefaultValue=NaN、自带色），合成前 key 即存在、可预声明。
@@ -133,6 +137,10 @@ public sealed class TestVoiceEngine : IVoiceSynthesisEngine
     {
         var partIds = context.Parts.Select(p => p.PartId).ToList();
         var properties = With(mPartProperties, ("analysis_summary", "Analysis"), ButtonConfig.Create("Summary", click => ShowPartSummary(click, partIds)));
+        // 视频演示（见 VideoSource）：路径与起点是普通字段，播放器画布按它们画播放头处的帧；参数区的胶片条读同一组字段。
+        properties = With(properties, (VideoSource.PathKey, "Video Path"), mVideoPathConfig);
+        properties = With(properties, (VideoSource.StartKey, "Video Start (s)"), mVideoStartConfig);
+        properties = With(properties, (VideoPlayerCanvas.Key, "Video"), VideoPlayerCanvas.Config(VideoSourceOf(context)));
         // 显示名给空串 = 无标题、按钮铺满整行（验证整行按钮形态）。
         properties = With(properties, ("analysis_run", ""), ButtonConfig.Create("Run Analysis", click => ShowPartSummary(click, partIds)));
         // 反例：时间轴画布放在 part 声明里——这里没有时间轴，宿主应显示"此处不支持"并记一条警告，而不是一行改不了的摘要。
@@ -143,6 +151,13 @@ public sealed class TestVoiceEngine : IVoiceSynthesisEngine
             return ObjectConfig.Create(properties);
         return ObjectConfig.Create(With(properties, ("tone_strength", "Tone Strength (Analyzed)"), mToneStrengthConfig));
     }
+
+    // 视频源：取第一个 part 的（多选时演示从简）。
+    static VideoSource VideoSourceOf(IVoiceSynthesisPartPropertyContext context)
+        => context.Parts.Count > 0 ? VideoSource.Read(context.Parts[0].PartProperties) : new(string.Empty, 0);
+
+    readonly PathPickerConfig mVideoPathConfig = PathPickerConfig.CreateFile().WithPickerTitle("Pick a video");
+    readonly SliderConfig mVideoStartConfig = SliderConfig.Linear(0, 0, 60);
 
     Task ShowPartSummary(IButtonClickContext click, IReadOnlyList<string> partIds)
     {
