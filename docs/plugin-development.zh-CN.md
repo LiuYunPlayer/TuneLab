@@ -1162,11 +1162,11 @@ props.Add(("stretch", "拉伸曲线"), CanvasConfig.Create(280, 96, host => new 
 sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> values) : ICanvasControl
 {
     public static readonly PropertyValue Default = PropertyObject.Empty;   // 值 = { "points": [...] }；字段没设过时用的你自己的默认值
-    PropertyValue? mDraft;                                   // 草稿自己记着：宿主不把值读回给控件
+    PropertyValue? mHeld;                                    // 改动中的值自己记着：宿主不代为保管、也不把值读回给控件
 
     public void Render(ICanvasDrawing d)
     {
-        var curve = mDraft is { } draft ? Read(draft) : Merge(values);   // 读值一律校验；多选怎么合并你定，见 §10.1
+        var curve = mHeld is { } held ? Read(held) : Merge(values);   // 读值一律校验；多选怎么合并你定，见 §10.1
         d.DrawPolyline(ToPoints(curve), CurvePen);   // 画笔建好存在静态字段：static readonly CanvasPen CurvePen = CanvasPen.Create(Color.SkyBlue, 2);
     }
     public void OnMouseDown(CanvasMouseButtonEvent e)
@@ -1178,18 +1178,21 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
     public void OnMouseMove(CanvasMouseEvent e)
     {
         if (mDragging < 0) return;
-        var moved = Moved(mDraft ?? StartFrom(values), mDragging, e.Position);
-        if (host.SetValue(moved)) mDraft = moved;            // 改草稿（交给宿主保管，还没进工程），自己也记下来画
+        mHeld = Moved(mHeld ?? StartFrom(values), mDragging, e.Position);   // 只改自己手里的值（还没进工程），画的就是它
+        mChanged = true;
+        host.Invalidate();
     }
     public void OnMouseUp(CanvasMouseButtonEvent e)
     {
         if (mDragging < 0) return;
         mDragging = -1;
-        host.CommitValue();                                  // 拖动过才有草稿，写进工程成一个撤销步骤；只点了一下则什么都不做
+        if (mChanged) host.CommitValue(mHeld!.Value);        // 拖动过才提交：写进工程成一个撤销步骤；只点了一下则什么都不做
+        mChanged = false;
         mEdit?.Dispose();                                    // 结束编辑
         mEdit = null;
     }
     int mDragging = -1;
+    bool mChanged;
     IDisposable? mEdit;
 }
 ```
@@ -1205,23 +1208,25 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
 - **CLI / agent** 能原样读写这个值（任意 JSON 形状）。宿主不知道形状，也就不校验——agent 写入的值同样要经过你读值时的校验。宿主会提示 agent 先读你的 introduction、读不到再照当前值推断（写 null 即清掉这个字段），所以**强烈建议在 introduction 里写清这个字段的值形状与含义**：每个成员是什么、取值范围、随状态变化的形状（如元素个数随别的设置变）。声明里给不出这些，只有你的说明能讲准确。
 - **位置**：只能作为 `ObjectConfig` 的成员（与按钮相同，见 §9.1）。
 
-### 10.2 编辑状态、草稿与提交
+### 10.2 编辑状态与提交
 
-两件事分开管：**编辑状态**（画布是不是正在被编辑）和**值**（草稿与提交）。
+两件事分开管：**编辑状态**（画布是不是正在被编辑）和**值**（提交）。
 
 - **编辑状态由你宣告**——是否正在编辑只有你知道，宿主不猜。`BeginEdit` / `EndEdit` 成对调用，两者之间面板视为仍在使用：所在窗口的属性面板不刷新（插件宣告的声明失效、别处的修改都留到编辑结束），你的实例也不会被换掉。它计数、可嵌套：几种操作可能同时进行（拖着点的同时按住方向键），各自 Begin / End，全部结束才解锁；多余的 `EndEdit` 什么都不做，宿主记一条错误。跨事件的编辑用作用域写法更省事：`mEdit = host.EditScope()`，结束时 `mEdit.Dispose()`（重复 `Dispose` 无副作用，如上例）。**忘了结束，所在窗口的面板就一直不刷新。**
-- **`SetValue`** 写草稿。宿主代为保管——不进工程、别处看不到——提交时写进工程；宿主不把它读回给你，你自己记着它来画（如上例的 `mDraft`，`SetValue` 返回 `true` 才记）。**只在值真的变了时写，只写真实的值**：`PropertyValue.Multiple` 不是值，`SetValue` 收到它（或内部含它的值）返回 `false`、什么都不写（宿主记一条错误）；要在没改值时就锁住画布，用 `BeginEdit`。有草稿也算面板在用（与 `BeginEdit` 同时起作用、互不替代），所以没有"按下"的操作（滚轮、键盘）直接写草稿就锁住了。草稿可以一直挂着，等用户在画布上点你画的"确认"再提交。
-- **`CommitValue`** 把草稿写进工程，成为一个撤销步骤；**`DiscardValue`** 丢弃草稿、回到工程里的值（如"取消"；你自己记的草稿也清掉，回到声明给你的值）。两者都只管值，不结束 `BeginEdit` 开始的编辑；没有草稿时都什么都不做。取消一次拖动 = `DiscardValue` 再结束编辑，两件事各说各的。
-- **提交与结束编辑都只由你发起**，宿主从不代为提交、也从不替你结束编辑。实例作废时（外部改了本字段的值——撤销、别处改了同一份数据；面板被拆——切换 part 等；画布离开界面——页签切走、窗口关闭）草稿与编辑状态一并作废，之后的调用都不生效。
-- 没有"松手"的连续操作（如滚轮）可以**推迟提交**：每格都 `SetValue`，在回调里 `await Task.Delay(…)` 等操作停顿再 `CommitValue()`（`await` 之后回到主线程，可以直接用 `host`），一段连续滚动只成一个撤销步骤。
+- **改动中的值由你自己持有**：拖动、按住方向键、滚轮途中的值只在你手里（如上例的 `mHeld`），宿主不代为保管、也不读回给你，画的就是你手里这个。**手里有还没提交的值时要宣告编辑**——不然实例随时可能被换掉，手里的值随之丢失；没有"按下"的操作（滚轮、键盘）就在第一次改值时 `BeginEdit`。值可以一直留在手里，等用户在画布上点你画的"确认"再提交。
+- **`CommitValue(value)`** 把值写进工程，成为一个撤销步骤（多选时写到每个目标）；与工程里的现值相同则不产生撤销步骤。**"取消"就是不提交**：丢掉手里的值、回到声明给你的值即可，宿主那边什么都不用做。提交只管值，不结束 `BeginEdit` 开始的编辑；取消一次拖动 = 丢掉手里的值再结束编辑，两件事各说各的。
+- **`CommitValue` 返回是否写入**。返回 `false` 时什么都没写：实例已作废；值是 `PropertyValue.Multiple`（多选读出时"各对象不一致"的标记，不是值；内部含它的值同样不收，宿主记一条错误）；或**别处另一次编辑正在进行**（宿主记一条错误）——后者常见于 `await` 之后才提交：期间用户已在别处开始了另一次操作（拖音符、在侧栏打字），此时写入会被打进那次操作的撤销步骤，宿主拒绝。
+- **提交之后手里的值留着**：宿主不因画布自己的提交作废实例，这一帧仍由当前实例画，直到面板按新声明换实例——提交后清掉手里的值，画面会闪回旧值。
+- **提交与结束编辑都只由你发起**，宿主从不代为提交、也从不替你结束编辑。实例作废时（外部改了本字段的值——撤销、别处改了同一份数据；面板被拆——切换 part 等；画布离开界面——参数面板切走了它的页签、窗口关闭）编辑状态一并作废，之后的调用都不生效。
+- 没有"松手"的连续操作（如滚轮）可以**推迟提交**：每格都改手里的值（第一格时宣告编辑），在回调里 `await Task.Delay(…)` 等操作停顿再 `CommitValue(value)`、结束编辑（`await` 之后回到主线程，可以直接用 `host`），一段连续滚动只成一个撤销步骤。
 
 ### 10.3 控件实例的生命周期
 
 - **工厂不在声明时调用**：画布要显示时宿主才调用它（收起的字段不建实例）。
 - **值一变，实例就作废**：工程里这个字段的值变了（你的提交、撤销、别处改了同一份数据），当前实例立即作废——不再收到事件、写回不生效，屏幕上只留它最后画出的一帧——面板随即按新声明（带着新值）用新工厂建新实例。所以一个实例的生命周期内工程里的值不变，构造时拿到的值始终有效。
-- **实例的寿命 = 一次声明**：面板每次按新声明更新——你提交之后、外部改值之后、选中变化——都用新 config 的工厂重建；旧实例作废，它手里的 `host` 随之失效（再 `SetValue` 返回 `false`）。所以**工厂要廉价**（不做 IO、不做重计算），控件对象只放事件和绘制逻辑，重资源在插件级缓存。
+- **实例的寿命 = 一次声明**：面板每次按新声明更新——你提交之后、外部改值之后、选中变化——都用新 config 的工厂重建；旧实例作废，它手里的 `host` 随之失效（再 `CommitValue` 返回 `false`）。所以**工厂要廉价**（不做 IO、不做重计算），控件对象只放事件和绘制逻辑，重资源在插件级缓存。
 - **需要上下文**（所属 part / note、同级字段的值、你自己算出的数据如波形）：在声明时取出值让工厂捕获，数据变了用 `InvalidatePart` / `InvalidateNotes` 让宿主重新声明——见 §5.2「声明里的闭包与字段演进」。
-- **临时状态不跨实例**：悬停之类的状态随实例丢失，要能从值与事件位置重新算出。没宣告编辑、也没写草稿的拖动可能中途换实例——新实例收不到那次抬起，按"没在拖动"处理即可。
+- **临时状态不跨实例**：悬停之类的状态随实例丢失，要能从值与事件位置重新算出。没宣告编辑的拖动可能中途换实例——新实例收不到那次抬起，按"没在拖动"处理即可。
 - **事件严格成对**：每个实例收到的 `OnMouseEnter` / `OnMouseLeave` 严格交替（换了实例、或画布出现在静止的指针下时，宿主主动发一次 Enter，不等用户动鼠标）；**每个 Enter 之后都紧跟一个同位置的 `OnMouseMove`**（宿主补发的也一样），所以悬停之类按位置算的状态只在 `OnMouseMove` 里算即可，`OnMouseEnter` 只放"进来了"本身要做的事；每个 `OnMouseUp` 都有本实例收到过的对应 `OnMouseDown`；鼠标捕获意外丢失（如按着鼠标切走窗口）时宿主补发 `OnMouseUp`（`IsClick` 为 false），你照常在里面收尾、提交。
 
 ### 10.4 绘制与输入
@@ -1230,9 +1235,9 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
 - **绘图**（`ICanvasDrawing`，只在 `Render` 期间有效）：参数一律"画什么、在哪 → 用什么画"，怎么画装在三种样式对象里——`CanvasPen`（描边：颜色、粗细，`WithLineCap` / `WithLineJoin`，默认圆头圆角）、`CanvasBrush`（填充与文字颜色，眼下只有 `CanvasBrush.Solid(color)`）、`CanvasTextStyle`（`Create()` 起手，字号默认跟随宿主、`WithFontSize` 指定，`WithAlignment` 九宫格对齐、默认居中；用到文字的地方都可以不传样式，等于默认样式）。三者都不可变、构造时校验（粗细、字号须为正的有限数），**建好存进静态字段反复用**，宿主据此缓存，每帧不必重建。颜色、矩形、尺寸是 Foundation 的只读值类型：`Color`（只走工厂，名字即参数顺序：`Color.FromRgb(r, g, b)` 不透明、`Color.FromArgb(a, r, g, b)`、`Color.FromHex("#RRGGBB" 或 "#AARRGGBB")`；SDK 里颜色一律 Alpha 在前，与工程文件里的 8 位十六进制同一种语义；`WithAlpha` 换透明度；`default(Color)` 是完全透明的黑色）、`Rect(x, y, width, height)`（四条边 `Left` / `Top` / `Right` / `Bottom`、`Center`、`Contains(point)` 含边、`Inflate(dx, dy)` 负数即向内缩（留内边距）、按边构造 `Rect.FromLTRB(left, top, right, bottom)`）、`Size`——写画布不需要 `using System.Drawing`。接口只有几个原语：`DrawLine(from, to, pen)`、`DrawGeometry(geometry, fill, stroke)`（fill / stroke 可只给一个）、`DrawText`、`MeasureText`、`DrawImage`；形状是 `CanvasGeometry`（`Polyline` / `Polygon` / `Rectangle(rect, cornerRadius)` / `Ellipse` / `Circle`，点列建时拷一份），常用写法在扩展方法里：`Draw*` 按给的填充 + 描边画、`Fill*` 只填充、`Stroke*` 只描边——`DrawPolyline`、`DrawPolygon` / `FillPolygon` / `StrokePolygon`、`DrawRectangle` / `FillRectangle` / `StrokeRectangle`（可圆角）、`DrawEllipse` / `FillEllipse` / `StrokeEllipse`、`DrawCircle` / `FillCircle` / `StrokeCircle`。`DrawText(text, bounds, brush, style)` 按样式的对齐把文字排在矩形内，矩形宽高给 0 即"以该点为锚"；文字里的 `\n` 换行，多行时每一行也按横向对齐（`Center` 即每行各自居中），不会自动折行；字体由宿主决定（跟随界面字体），排版用 `MeasureText(text, style)` 的结果，别写死文字宽度，也别按字号推算（默认字号跟随宿主、可能变）。
 - **图片**：`CanvasImage.FromEncodedData(bytes)`（PNG、JPEG、WebP、SVG；SVG 不加载外部引用）或 `CanvasImage.FromPixelData(width, height, rgba)`（每像素 R、G、B、A 四字节、非预乘、逐行无填充）创建，`DrawImage(image, bounds)` 缩放画进矩形（不保持宽高比，要保持就按 `image.Width` / `image.Height` 自己算；SVG 按绘制尺寸清晰栅格化）。图片**创建后不可改写**：换内容就新建一张、把旧的 `Dispose`（先 Dispose 再新建，宿主更容易及时回收）；已经画出去的那一帧不受 Dispose 影响。可以在任意线程创建与 Dispose（如后台解码），绘制只在 `Render` 里。解码要花时间，**图片在插件级缓存**，别在工厂或 `Render` 里每次重新解码。自己生成像素时按 `宽 × host.DevicePixelRatio` 的像素数生成才清晰，比例变了（窗口拖到另一块屏幕）宿主会重新调用 `Render`。
 - **绘制状态**：`PushOpacity(opacity)`（不透明度，与外层相乘；一次 Push 是一个图层：到 Dispose 为止画的内容整组合成，组内重叠处不互相透出，要几组各自淡就分几次 Push）、`PushClip(geometry)`（只画形状围出的区域内，与外层取交集；矩形写 `PushClip(rect, cornerRadius)`）、`PushTransform(Matrix3x2)`（坐标变换，`System.Numerics`，与外层复合）——之后的绘制都受影响，直到 Dispose 返回值，用 `using` 写最自然。按栈嵌套、后进先出，`Render` 结束时没撤销的宿主一并撤销。变换只影响绘制：**鼠标坐标永远是画布坐标**，命中检测自己做逆变换。
-- **重画**：值、草稿或尺寸变化时宿主自动重画；你自己的状态变了（如悬停）调 `host.Invalidate()`。
+- **重画**：值或尺寸变化时宿主自动重画；你自己的状态变了（如悬停）调 `host.Invalidate()`。
 - **鼠标**：`OnMouseDown` / `OnMouseMove` / `OnMouseUp` / `OnMouseEnter` / `OnMouseLeave` / `OnScroll`，连同 `Render` 全部带空的默认实现，只实现你关心的。按下后宿主自动捕获鼠标（拖出画布也继续收到移动与抬起）；双击（`IsDoubleClick`）与点击（`IsClick`）由宿主判定；修饰键跨平台归一（macOS 的 Cmd 记作 `Ctrl`）。
-- **键盘**：`OnKeyDown` / `OnKeyUp(CanvasKeyEvent)`（`Key`、`Modifiers`、`IsRepeat`），画布**有焦点**时才收到——点一下画布即获得焦点，点别处、切走窗口即失去。只转发 `CanvasKey` 收录的键（字母、数字、F1–F12、方向键、Enter、Esc、Tab、Backspace、Delete、Home / End、PageUp / PageDown、空格、Ctrl / Alt / Shift；修饰键本身也有按下 / 抬起，左右不区分），其余键不经画布。按住不放时系统重复发来的按下 `IsRepeat` 为 true，节奏随系统设置。同样**严格成对**：每个 `OnKeyUp` 都有本实例收到过的对应 `OnKeyDown`；按着键时失去焦点或画布离开界面，宿主补发抬起；换了实例后新实例收到的第一个按下 `IsRepeat` 为 false（对它来说键刚按下）。按住连调的操作照常**在第一次按下时写草稿、抬起时提交**，一段连按只成一个撤销步骤。没有文字输入（输入法 / 字符）。
+- **键盘**：`OnKeyDown` / `OnKeyUp(CanvasKeyEvent)`（`Key`、`Modifiers`、`IsRepeat`），画布**有焦点**时才收到——点一下画布即获得焦点，点别处、切走窗口即失去。只转发 `CanvasKey` 收录的键（字母、数字、F1–F12、方向键、Enter、Esc、Tab、Backspace、Delete、Home / End、PageUp / PageDown、空格、Ctrl / Alt / Shift；修饰键本身也有按下 / 抬起，左右不区分），其余键不经画布。按住不放时系统重复发来的按下 `IsRepeat` 为 true，节奏随系统设置。同样**严格成对**：每个 `OnKeyUp` 都有本实例收到过的对应 `OnKeyDown`；按着键时失去焦点或画布离开界面，宿主补发抬起；换了实例后新实例收到的第一个按下 `IsRepeat` 为 false（对它来说键刚按下）。按住连调的操作照常**在第一次按下时改手里的值并宣告编辑、抬起时提交**，一段连按只成一个撤销步骤。没有文字输入（输入法 / 字符）。
   **归属同鼠标**：一次按键（按下 → 重复 → 抬起）只归一个接收者，由刚按下的那一下定——置了 `Handled` 就归你，之后的重复与抬起都不冒泡；
   没置就归外层（快捷键、面板），之后的重复与抬起照常冒泡，你照样收到（成对），但在上面置 `Handled` 不起作用。
 - **`e.Handled`**：所有事件参数都有（基类 `CanvasEvent`）。处理了这次事件就置 `true`，宿主不再做该事件的默认动作；不置（默认）= 交还宿主。有默认动作的是滚轮与键盘：滚轮的默认动作是滚动所在面板，键盘的是冒泡给外层（快捷键、面板自己的按键处理）。**只在真正用到时置位**（如指针在可调的元素上、按的是你处理的键），别整块吞掉——吞了滚轮，用户滚面板时指针一扫过画布就卡住；吞了键盘，画布有焦点时空格播放、撤销这些快捷键全都失灵。
@@ -1252,7 +1257,7 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
   - 唯一不先问你的：参数面板里右键落在范围选区带内——宿主直接弹选区菜单，这次按下与抬起你都收不到。
   - 进入 / 离开不读 `Handled`。
 - **线程**：全部回调在主线程上，`host` 也只能在主线程用；别在回调里阻塞。
-- **异常**：由宿主记日志（标明你的插件），该实例此后不再被调用，直到下次重建；它的草稿随之丢弃。
+- **异常**：由宿主记日志（标明你的插件），该实例此后不再被调用，直到下次重建；它的编辑状态随之结束。
 
 ### 10.5 弹出与弹窗
 
@@ -1270,19 +1275,19 @@ if (picked is { } v && v.ToString(out var command) && command == "set")
     string? text = await host.PopupTextBox(label, LabelAt, LabelStyle);
     if (text != null && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var y))
     {
-        host.SetValue(WithPoint(mDraft ?? StartFrom(values), index, y));   // 弹出只返回结果，改值照常 SetValue + CommitValue
-        host.CommitValue();
+        mHeld = WithPoint(mHeld ?? StartFrom(values), index, y);
+        host.CommitValue(mHeld.Value);                       // 弹出只返回结果，改值照常 CommitValue
     }
 }
 ```
 
 - **`PopupTextBox(text, bounds, style, options)`**（style、options 都可不传；多行写 `CanvasTextBoxOptions.Create().WithMultiline()`，与 `TextBoxConfig.WithMultiline` 同名同义，只是弹出框大小固定、不带行数）：几何与 `DrawText` 同一套——文字区就是给定的矩形（画布坐标），文字按样式的对齐排在里面，字号同样式、字体随界面，所以把画这段字的矩形与样式原样传过去，框就正好盖在字上。矩形要给"这段文字可用的地方"（如整个格子），别给当前文字的宽度：框**不随内容变大**，装不下就在框内滚动（不自动折行）。矩形太小时宿主按对齐指的锚点把它扩到一行高与最小宽度，宽高给 0 即"以该点为锚"。按键同宿主的文本框：Enter 或点别处 = 确认，返回文字；Esc = 取消，返回 `null`；开了多行时 Shift+Enter 换行（文字里是 `\n`）。
 - **`PopupMenu(anchor, items)`**：在矩形下方弹出（下方放不下就翻到上方；宽高给 0 即在该点弹出，如右键菜单）。选项就是下拉框用的 `ComboBoxItem`——分组成子菜单、分隔线、叶子多时自动加搜索框。选中返回该项的值，点别处或按 Esc 返回 `null`。既能当下拉选项，也能当操作菜单：值写成命令名，拿到后自己分派。
-- **只返回结果，宿主不写值**：要改值照常 `SetValue` + `CommitValue`。结果在弹出关掉之后才交回，`await` 之后可以直接写。
-- **弹出期间画布算"在用"**：与 `BeginEdit`、草稿是三个独立的状态，任一存在就锁住画布（面板不刷新、实例不被换掉），弹出不占 `BeginEdit` 的计数。同一时刻至多一个——再弹一个会先关掉前一个（前一个返回 `null`）。实例作废时（见 §10.2）弹出随之关闭、返回 `null`；`await` 回来时实例若已作废，`SetValue` 返回 `false`、什么都不写。
+- **只返回结果，宿主不写值**：要改值照常 `CommitValue`。结果在弹出关掉之后才交回，`await` 之后可以直接写。
+- **弹出期间画布算"在用"**：与 `BeginEdit` 是两个独立的状态，任一存在就锁住画布（面板不刷新、实例不被换掉），弹出不占 `BeginEdit` 的计数。同一时刻至多一个——再弹一个会先关掉前一个（前一个返回 `null`）。实例作废时（见 §10.2）弹出随之关闭、返回 `null`；`await` 回来时实例若已作废，`CommitValue` 返回 `false`、什么都不写。
 - **弹窗**：`host.DialogService` 与按钮点击拿到的是同一套（提示 / 确认 / 进度 / 输入表单，§9.2），以画布所在的窗口为父窗口、标明来源插件。区别只在有效期：画布没有"一次点击"的边界，**本实例有效期内都能用**，实例作废后再调抛 `InvalidOperationException`。弹窗开着时同弹出一样算"在用"。
 
-参考实现：`tests/plugins/V1.Voice/StretchCurveCanvas.cs`（note 面板与核音素面板上的拉伸曲线：按下即写草稿、拖动、双击复位、点上滚轮微调并推迟提交 / 空白处照常滚面板、多选合并值；画布有焦点时 ↑ / ↓ 微调指针所在的点、按住连调、松开提交，拖动中按 Esc 取消；右键菜单——在数值标签处弹文本框改值、多行备注、确认后全部复位）与 `tests/plugins/V1.Voice/ImageDemoCanvas.cs`（note 面板上的"Canvas Images"：编码位图与 SVG 的插件级缓存、按设备像素比自生成像素、圆角裁剪、透明度、旋转变换，← / → 旋转）。
+参考实现：`tests/plugins/V1.Voice/StretchCurveCanvas.cs`（note 面板与核音素面板上的拉伸曲线：按下宣告编辑、拖动、双击复位、点上滚轮微调并推迟提交 / 空白处照常滚面板、多选合并值；画布有焦点时 ↑ / ↓ 微调指针所在的点、按住连调、松开提交，拖动中按 Esc 取消；右键菜单——在数值标签处弹文本框改值、多行备注、确认后全部复位）与 `tests/plugins/V1.Voice/ImageDemoCanvas.cs`（note 面板上的"Canvas Images"：编码位图与 SVG 的插件级缓存、按设备像素比自生成像素、圆角裁剪、透明度、旋转变换，← / → 旋转）。
 
 ### 10.6 时间轴画布（TimelineCanvasConfig）
 
@@ -1297,7 +1302,7 @@ props.Add(("mix", "Mix"), TimelineCanvasConfig.Create(host => new MixCanvas(host
 
 - **怎么选**：界面属于侧栏、与时间无关（或只按对象内的相对位置画）→ `CanvasConfig`；必须与时间轴对齐 → `TimelineCanvasConfig`。
   同一个字段只能选一种。侧栏可以多选，多个对象没有一个共同的时间段，所以时间换算只有时间轴画布有。
-- **其余与侧栏画布完全相同**：同一个 `ICanvasControl`、同一套绘制 / 事件 / 草稿 / 提交 / 弹出 / 弹窗（§10.1–10.5），值语义、实例寿命也一样。
+- **其余与侧栏画布完全相同**：同一个 `ICanvasControl`、同一套绘制 / 事件 / 编辑状态 / 提交 / 弹出 / 弹窗（§10.1–10.5），值语义、实例寿命也一样。
   没有首选尺寸：宽由对象的时长定，高是用户调的面板高度。
 - **放在哪都行**：可以是 note / 音素属性声明的顶层成员，也可以在对象、定长数组、列表、键控容器的里面，任意嵌套
   （如每层一块画布：`mixes: [{ curve: 时间轴画布, … }]`）。参数面板里按路径各成一条 lane，标签名取末段的显示名 + 路径上的序号
@@ -1386,17 +1391,17 @@ public IReadOnlyOrderedMap<PropertyKey, TimelineLaneCanvasConfig> GetTimelineLan
   从声明视图的 `TimelineLaneCanvases` 取（`IVoiceSynthesisPartView` / `IInstrumentSynthesisPartView` / `IEffectSynthesisView`），
   实例寿命 = 一次声明，与 `CanvasConfig` 同一套契约。
 - **宿主**：工厂收到 `ITimelineLaneCanvasHost`——与时间轴画布一样有 `TimeAxis`（秒 / 局部 tick）与 `PitchAxis`（同 §10.6），另多一个
-  带改动范围的提交 `CommitValue(modifiedTickRanges)`（见下）。画布铺满整个参数面板：`Width` / `Height` 是面板的尺寸，画布坐标就是面板坐标，内容按两条轴的换算摆。叠到钢琴窗上时（见 §10.6）铺满音符区，同理。
+  带改动范围的提交 `CommitValue(value, modifiedTickRanges)`（见下）。画布铺满整个参数面板：`Width` / `Height` 是面板的尺寸，画布坐标就是面板坐标，内容按两条轴的换算摆。叠到钢琴窗上时（见 §10.6）铺满音符区，同理。
 - **时间**：定义域是**整条时间轴**。局部 tick 相对 part 原点（`TickToX(0)`），可以为负、可以超出 part——part 裁剪外照样画、照样能编辑
   （与自动化轨一致；出不出声你不用管，合成按裁剪范围取）。值里存 tick 就存局部 tick：挪动 part 什么都不用改；拆分、合并后宿主自己维护
   原点（存一个你看不见的偏移），`TickToX(0)` 仍落在你数据的原点上，对你无感。按秒存的内容同 §10.6「所见即所闻」那条。
 - **提交时报改动范围**：合成要知道改了哪几段才能只重算那里。提交时把这次改了的各段一起交给宿主：
-  `host.CommitValue(ranges)`，`ranges` 是 `IReadOnlyList<Range>`（`TuneLab.Foundation.Range`，`Start` / `End` 为局部 tick，[Start, End)；
+  `host.CommitValue(value, ranges)`，`ranges` 是 `IReadOnlyList<Range>`（`TuneLab.Foundation.Range`，`Start` / `End` 为局部 tick，[Start, End)；
   与 `System.Range` 撞名，写别名 `using Range = TuneLab.Foundation.Range;`）。值与范围一起提交、一次完成，宿主把范围随这次提交记下
   （撤销 / 重做原样重发），换成秒交给合成侧。
   - **宿主不合并**：报什么就原样记录、原样通知——重叠、重复的段你自己去掉；中间没改的地方别连进去。
   - 按这次提交的最终结果报：拖动途中经过、最终没变的地方不算。
-  - **不带参数的 `CommitValue()` = 整条都改了**：整条替换（清空、导入、重置成你的默认）时用它；空列表同样按整条（正确，只是重算得多）。
+  - **不带范围的 `CommitValue(value)` = 整条都改了**：整条替换（清空、导入、重置成你的默认）时用它；空列表同样按整条（正确，只是重算得多）。
 - **合成侧**：上下文的 `TimelineLaneCanvases`（`IVoiceSynthesisContext` / `IInstrumentSynthesisContext` / `IEffectSynthesisContext`，按 id，
   只有当前声明了的）给出 `ISynthesisTimelineLaneCanvas`：`Value`、`TimeConverter`（局部 tick ↔ 全局秒，原点同画布上的 `TickToX(0)`）、
   `RangeModified`（全局秒，报了几段触发几次；没报范围的写入与宿主发起的写入——脚本 / agent 写值等——按整条：(-∞, +∞)）。

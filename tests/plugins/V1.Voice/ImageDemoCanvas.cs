@@ -46,17 +46,43 @@ sealed class ImageDemoCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> valu
 
     static double Angle(PropertyValue value) => value.ToDouble(out var angle) && double.IsFinite(angle) ? angle : 0;
 
-    // 现在画的角度：有草稿画草稿（自己记的），否则画工程里的值（多选不一致时取第一个对象的）。
-    double CurrentAngle => mDraft ?? Angle(values[0]);
-    bool Mixed => mDraft == null && IsMixed(values);
+    // 现在画的角度：改过就画自己手里的（宿主不代为保管、也不读回），否则画工程里的值（多选不一致时取第一个对象的）。
+    double CurrentAngle => mHeld ?? Angle(values[0]);
+    bool Mixed => mHeld == null && IsMixed(values);
 
-    void Draft(double angle)
+    // 改值只改自己手里的；第一次改就宣告编辑——提交前面板不刷新、实例不被换掉（不然手里的值会随实例一起丢掉）。
+    void Change(double angle)
     {
-        if (host.SetValue(PropertyValue.Create(angle)))
-            mDraft = angle;
+        mHeld = angle;
+        mUncommittedEdit ??= host.EditScope();
+        host.Invalidate();
     }
 
-    double? mDraft;
+    // 把手里的值交给宿主（一个撤销步骤），再结束宣告。没改过就什么都不做。提交后手里的值留着：宿主不因画布自己的提交
+    // 作废实例，这一帧仍由本实例画，直到按新声明换实例——清掉就会闪回旧值。
+    void Commit()
+    {
+        if (mUncommittedEdit == null)
+            return;
+        // 被拒（实例已作废、别处另一次编辑在途……）就退回最近一次写进去的值（没有就是声明给的值）——别把没写进去的值
+        // 当成下一次编辑的起点。
+        if (mHeld is { } angle)
+        {
+            if (host.CommitValue(PropertyValue.Create(angle)))
+                mCommitted = angle;
+            else
+            {
+                mHeld = mCommitted;
+                host.Invalidate();
+            }
+        }
+        mUncommittedEdit.Dispose();
+        mUncommittedEdit = null;
+    }
+
+    double? mHeld;                    // 自己手里的值（改过才有）
+    double? mCommitted;               // 本实例最近一次写进工程的值
+    IDisposable? mUncommittedEdit;    // 改了还没提交期间的编辑宣告；非 null = 有未提交的改动
 
     public void Render(ICanvasDrawing d)
     {
@@ -125,19 +151,19 @@ sealed class ImageDemoCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> valu
         e.Handled = true;   // 接住这次按下：拖动的移动与抬起才归本画布
         if (e.IsDoubleClick)
         {
-            Draft(0);
-            host.CommitValue();
+            Change(0);
+            Commit();
             return;
         }
         mDragFrom = e.Position.X;
         mDragAngle = CurrentAngle;
-        mDragEdit = host.EditScope();   // 宣告编辑：拖动期间面板不刷新、实例不被换掉（还没改值，不写草稿）
+        mDragEdit = host.EditScope();   // 宣告编辑：拖动期间面板不刷新、实例不被换掉（还没改值也要宣告）
     }
 
     public void OnMouseMove(CanvasMouseEvent e)
     {
         if (mDragFrom is { } from)
-            Draft(Math.Round(mDragAngle + (e.Position.X - from) * 2));
+            Change(Math.Round(mDragAngle + (e.Position.X - from) * 2));
     }
 
     public void OnMouseUp(CanvasMouseButtonEvent e)
@@ -145,22 +171,22 @@ sealed class ImageDemoCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> valu
         if (mDragFrom == null)
             return;
         mDragFrom = null;
-        host.CommitValue();   // 拖动过才有草稿；只点了一下则什么都不做
+        Commit();   // 拖动过才有要提交的值；只点了一下则什么都不做
         mDragEdit?.Dispose();
         mDragEdit = null;
     }
 
     IDisposable? mDragEdit;
 
-    // ← / → 旋转：每次按下（含按住时系统的重复）改草稿，松开才提交——按住转一圈只成一个撤销步骤。
-    // 只吞用到的两个键（置 Handled），其余键照常冒泡给快捷键（空格播放等）。按着键时拖动 / 拖动时按键都按同一份草稿接着改。
+    // ← / → 旋转：每次按下（含按住时系统的重复）改手里的值，松开才提交——按住转一圈只成一个撤销步骤。
+    // 只吞用到的两个键（置 Handled），其余键照常冒泡给快捷键（空格播放等）。按着键时拖动 / 拖动时按键都按同一份值接着改。
     public void OnKeyDown(CanvasKeyEvent e)
     {
         int direction = e.Key switch { CanvasKey.ArrowLeft => -1, CanvasKey.ArrowRight => 1, _ => 0 };
         if (direction == 0 || e.Modifiers != CanvasModifierKeys.None)
             return;
         e.Handled = true;
-        Draft(CurrentAngle + 5 * direction);
+        Change(CurrentAngle + 5 * direction);
     }
 
     public void OnKeyUp(CanvasKeyEvent e)
@@ -168,7 +194,7 @@ sealed class ImageDemoCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> valu
         if (e.Key is not (CanvasKey.ArrowLeft or CanvasKey.ArrowRight) || mDragFrom != null)
             return;
         e.Handled = true;
-        host.CommitValue();
+        Commit();
     }
 
     bool mInside;

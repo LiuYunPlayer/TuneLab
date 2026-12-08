@@ -21,18 +21,17 @@ using Rect = Avalonia.Rect;
 
 namespace TuneLab.GUI.Components;
 
-// 插件画布（CanvasConfig）的宿主侧：一块区域 + 插件控件实例的生命周期 + 草稿 / 提交 + 绘图 / 事件翻译。
+// 插件画布（CanvasConfig）的宿主侧：一块区域 + 插件控件实例的生命周期 + 提交 + 绘图 / 事件翻译。
 //
 // 生命周期：实例寿命 = 一次声明。值由插件在声明时取、让工厂捕获（宿主不读回给控件），所以工厂只对它那次声明时的值有效：
 // · SetFactory（每次声明更新都会调）：换上新工厂、作废当前实例并重画，真正调工厂推迟到下一次需要它时（渲染 / 鼠标事件）——
 //   收起的字段不建实例，同一轮里的多次作废也只建一次。这是建实例的唯一来源。
 // · 本字段的值被外部改了：实例与工厂一并作废，但不重画——屏幕上留着最后画出的一帧，撑到面板按新声明送来新工厂（面板刷新
 //   推迟到下一拍，所在窗口编辑中则推迟到编辑结束）。旧工厂捕获的是旧值，绝不拿它重建。
-// 草稿：插件的 SetValue 只写进本实例的草稿（不进工程——工程里未提交的写入是整个文档共享的，会被别处任何一次提交顺手带走、
-// 也会让撤销失效）；CommitValue 才把草稿一次写入工程并提交成一个撤销步。编辑状态由插件宣告（BeginEdit / EndEdit，宿主不猜）。
-// 插件宣告了编辑、或有草稿、或有弹出 / 弹窗开着 = 面板仍在使用：登记为所在窗口的"编辑中"（见 EditGate），期间面板不按新声明刷新、
-// 本实例不会被换掉。
-// 宿主从不替插件提交、也不替它结束编辑：实例作废时（外部改了本字段的值、面板被拆、画布离开界面）草稿与编辑状态一律作废。
+// 值：操作途中的值由插件自己持有，宿主不代为保管；CommitValue 一次写入工程并提交成一个撤销步。编辑状态由插件宣告
+//（BeginEdit / EndEdit，宿主不猜）。插件宣告了编辑、或有弹出 / 弹窗开着 = 面板仍在使用：登记为所在窗口的"编辑中"（见 EditGate），
+// 期间面板不按新声明刷新、本实例不会被换掉；同时登记为字段撤销根上的一次进行中的操作。
+// 宿主从不替插件提交、也不替它结束编辑：实例作废时（外部改了本字段的值、面板被拆、画布离开界面）编辑状态一律作废。
 // 外部改值的判定：本字段的值变了、且不是本画布自己提交的（提交时记下写后的值，通知来时与它比对）。
 // 插件回调一律包在 try 里：抛出即记录（经 ErrorAttributed 标明来源插件）并让该实例失效，直到下次重建。
 // 事件的 Handled：只在宿主有默认动作的事件上读（滚轮 = 滚动面板），其余事件忽略。事件按实例成对转发，见下方事件转发。
@@ -93,13 +92,13 @@ internal sealed class PluginCanvas : Component
         RequestRender();
     }
 
-    // 面板是否在用这个实例（插件宣告了编辑、有草稿、有弹出或弹窗开着）：在用时别换工厂，否则编辑到一半实例被换掉。
+    // 面板是否在用这个实例（插件宣告了编辑、有弹出或弹窗开着）：在用时别换工厂，否则编辑到一半实例被换掉。
     public bool IsInUse => mSession?.InUse ?? false;
 
     // —— 交给所在视图去画（参数面板）：画布要按层次夹在别的参数之间（背景参数在半透明黑底下、激活参数在上），
     // 所以不自己画，由所在视图在它自己的绘制里调 RenderInto；本控件只负责输入、焦点、弹出与编辑状态，自己只画一块透明底
     // （让整块可命中）。尺寸与露出部分也由所在视图给（SetHostedGeometry）——它按时间轴算出位置后就画，等不到下一次布局。
-    // 请求重画（插件 Invalidate、写草稿……）经 RenderRequested 交给所在视图。
+    // 请求重画（插件 Invalidate、提交……）经 RenderRequested 交给所在视图。
     public bool ExternallyRendered { get; init; }
 
     public event Action? RenderRequested;
@@ -265,7 +264,7 @@ internal sealed class PluginCanvas : Component
         Kill();
     }
 
-    // 值变了：实例（连同草稿、编辑状态、弹出）与工厂一并作废，不再收事件、写回不生效。不请求重画——留着最后一帧，
+    // 值变了：实例（连同编辑状态、弹出）与工厂一并作废，不再收事件、写回不生效。不请求重画——留着最后一帧，
     // 等新工厂（SetFactory）到了再建；这期间万一被迫重画（如尺寸变了），只画底色。
     void Kill()
     {
@@ -277,7 +276,7 @@ internal sealed class PluginCanvas : Component
         session.Close();
     }
 
-    // 作废当前实例（连同草稿，下次需要时重建）并请求重画。
+    // 作废当前实例（下次需要时重建）并请求重画。
     void Drop()
     {
         if (mSession == null)
@@ -580,7 +579,7 @@ internal sealed class PluginCanvas : Component
 
     double Scaling => mTopLevel?.RenderScaling ?? 1;
 
-    // 离开界面（面板被拆、页签切走、窗口关闭）：补齐成对事件，再连同草稿作废实例——看不见的草稿不能一直挂着、
+    // 离开界面（面板被拆、页签切走、窗口关闭）：补齐成对事件，再连同编辑状态作废实例——看不见的画布不能一直宣告编辑、
     // 让所在窗口的面板停止刷新。
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
@@ -727,9 +726,9 @@ internal sealed class PluginCanvas : Component
         }
 
         // 见 PluginCanvas.IsInUse；与 UpdateLock 登记 EditGate 同一个判据。
-        public bool InUse => IsAlive && (mEditCount > 0 || mDraft != null || mPopup != null || mDialogCount > 0);
+        public bool InUse => IsAlive && (mEditCount > 0 || mPopup != null || mDialogCount > 0);
 
-        // 编辑状态：插件声明（是否正在编辑只有插件知道，宿主不猜）。计数、可嵌套；与草稿同时起作用，见 UpdateLock。
+        // 编辑状态：插件声明（是否正在编辑只有插件知道，宿主不猜）。计数、可嵌套；与弹出、弹窗同时起作用，见 UpdateLock。
         public void BeginEdit()
         {
             VerifyThread();
@@ -753,49 +752,34 @@ internal sealed class PluginCanvas : Component
             UpdateLock();
         }
 
-        public bool SetValue(PropertyValue value)
+        public bool CommitValue(PropertyValue value)
         {
             VerifyThread();
             if (!IsAlive)
                 return false;
-            // Multiple 不是值（多选读出时"各对象不一致"的标记），草稿也不收：收了就会被提交、或被当成"有值"画出来。
+            // Multiple 不是值（多选读出时"各对象不一致"的标记）：存储层会拒它。CommitValue 常在 await 之后调（滚轮推迟提交），
+            // 抛出去没有人接——不写，记一条归因到插件的错误。
             try
             {
                 PropertySlot.EnsureStorable(value);
             }
             catch (ArgumentException)
             {
-                Log.Error(view.PluginPrefix() + "Canvas SetValue was given Multiple (the multi-selection's differing values) and nothing was written. Write a real value; to hold the canvas while editing without changing the value, use BeginEdit.");
+                Log.Error(view.PluginPrefix() + "Canvas CommitValue was given Multiple (the multi-selection's differing values) and nothing was written. Commit a real value; when nothing changed, just don't commit.");
                 return false;
             }
-            mDraft = value;
-            UpdateLock();
-            view.RequestRender();
-            return true;
-        }
-
-        public void CommitValue()
-        {
-            VerifyThread();
-            if (!IsAlive || mDraft is not { } value)
-                return;
-            ClearDraft();
-            // 兜底：SetValue 已拒收 Multiple，正常走不到这里。仍留一道：存储层会拒它，而 CommitValue 常在 await 之后调
-            //（滚轮推迟提交），抛出去没有人接——不写，草稿已丢，记一条归因到插件的错误。
-            try
+            // 撤销根里已有别人的未提交命令：CommitValue 常在 await 之后调（滚轮推迟提交、弹出框返回之后），期间用户可能
+            // 已在别处开始了另一次操作（拖音符、键入……）。此时提交会把那次操作的在途改动一起打进本画布的撤销步骤，
+            // 那次操作随后的 DiscardTo 还会把本次写入撤掉——不写，记一条归因到插件的错误。
+            if (field.HasUncommittedCommands())
             {
-                PropertySlot.EnsureStorable(value);
-            }
-            catch (ArgumentException)
-            {
-                Log.Error(view.PluginPrefix() + "Canvas CommitValue was given Multiple (the multi-selection's differing values) and nothing was written. Commit a real value, or call DiscardValue when nothing changed.");
-                view.RequestRender();
-                return;
+                Log.Error(view.PluginPrefix() + "Canvas CommitValue was called while another edit was in progress elsewhere; nothing was written.");
+                return false;
             }
             view.mOwnWrite++;
             try
             {
-                Write(field, value);   // 与草稿据以的值相同则不产生改动，Commit 也就什么都不做
+                Write(field, value);   // 与工程里的现值相同则不产生改动，Commit 也就什么都不做
                 field.Commit();
                 view.mSeen = view.CurrentValue;
             }
@@ -804,15 +788,7 @@ internal sealed class PluginCanvas : Component
                 view.mOwnWrite--;
             }
             view.RequestRender();
-        }
-
-        public void DiscardValue()
-        {
-            VerifyThread();
-            if (!IsAlive || mDraft == null)
-                return;
-            ClearDraft();
-            view.RequestRender();
+            return true;
         }
 
         // 提交时怎么写进字段：时间轴 lane 画布要把这次提交带的改动范围一起交出去（见 TimelineSession）。
@@ -838,7 +814,7 @@ internal sealed class PluginCanvas : Component
         {
             IsFaulted = true;
             ClosePopup();
-            ClearDraft();
+            UpdateLock();
             view.RequestRender();
         }
 
@@ -846,11 +822,11 @@ internal sealed class PluginCanvas : Component
         {
             mClosed = true;
             ClosePopup();
-            ClearDraft();
+            UpdateLock();
         }
 
         // —— 弹出：同一时刻至多一个（mPopup），关闭 = 结果为 null。结果经 RunContinuationsAsynchronously 交回插件：
-        // 插件的续体总在弹出状态清掉之后才跑，那时再 SetValue / CommitValue 不会撞上"弹出仍开着"。
+        // 插件的续体总在弹出状态清掉之后才跑，那时再 CommitValue 不会撞上"弹出仍开着"。
 
         public Task<string?> PopupTextBox(string text, TuneLab.Foundation.Rect bounds, CanvasTextStyle? style = null, CanvasTextBoxOptions? options = null)
         {
@@ -859,6 +835,8 @@ internal sealed class PluginCanvas : Component
             style ??= DefaultTextStyle;
             if (!IsAlive)
                 return Task.FromResult<string?>(null);
+            // 换掉开着的弹出：关旧、登记新之间临时多持一个操作登记，免得文档在两者之间短暂解锁（多发一次 OperationEnded）。
+            using var replacing = field.BeginOperation();
             ClosePopup();
 
             var result = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -885,6 +863,7 @@ internal sealed class PluginCanvas : Component
             ArgumentNullException.ThrowIfNull(items);
             if (!IsAlive)
                 return Task.FromResult<PropertyValue?>(null);
+            using var replacing = field.BeginOperation();   // 同 PopupTextBox：换掉开着的弹出时不短暂解锁
             ClosePopup();
 
             var result = new TaskCompletionSource<PropertyValue?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -976,15 +955,10 @@ internal sealed class PluginCanvas : Component
                 => Dispatcher.UIThread.CheckAccess() ? session.RunDialog(call) : Dispatcher.UIThread.InvokeAsync(() => session.RunDialog(call));
         }
 
-        void ClearDraft()
-        {
-            mDraft = null;
-            UpdateLock();
-        }
-
-        // 面板是否在用 = 插件声明了编辑（BeginEdit 未配平）、有草稿、有弹出或弹窗开着，几者同时起作用、互不替代；
+        // 面板是否在用 = 插件声明了编辑（BeginEdit 未配平）、有弹出或弹窗开着，几者同时起作用、互不替代；
         // 实例作废后一律不算。在用即在所在窗口的 EditGate 上登记一次（所在窗口的属性面板推迟刷新、本实例不被换掉），
-        // 不在用即撤销登记。
+        // 不在用即撤销登记。同时在字段所在的撤销根上登记一次进行中的操作（见 IDataObject.BeginOperation）：画布的编辑
+        // 全程（含弹出、弹窗）数据都在插件手里、不在文档里，别处的写入方只能靠这一登记知道用户正在改东西。
         void UpdateLock()
         {
             if (!IsAlive)
@@ -992,11 +966,14 @@ internal sealed class PluginCanvas : Component
             if (InUse)
             {
                 mEditing ??= EditGate.Of(view)?.BeginEdit();
+                mOperation ??= field.BeginOperation();
             }
             else
             {
                 mEditing?.Dispose();
                 mEditing = null;
+                mOperation?.Dispose();
+                mOperation = null;
             }
         }
 
@@ -1007,13 +984,13 @@ internal sealed class PluginCanvas : Component
         }
 
         bool mClosed;
-        PropertyValue? mDraft;
         int mEditCount;          // 插件 BeginEdit 未配平的次数
         PopupToken? mPopup;      // 开着的弹出（文本框 / 菜单），至多一个
         int mDialogCount;        // 开着的弹窗数（弹窗可嵌套：进度窗里再弹确认）
         IDialogService? mDialogService;   // 交给插件的那一个（包一层：有效期检查 + 在用计数）
         IDialogService? mDialogs;         // 宿主注入的真正实现，用到时才建
         IDisposable? mEditing;   // 面板在用期间在所在窗口 EditGate 上的登记（见 UpdateLock）
+        IDisposable? mOperation; // 面板在用期间在字段撤销根上的操作登记（见 UpdateLock）
     }
 
     // 时间轴画布的宿主：多一条时间轴与一条音高轴（由所在视图给、跟着它的坐标轴走）。
@@ -1025,14 +1002,14 @@ internal sealed class PluginCanvas : Component
     }
 
     // 时间轴 lane 画布的宿主：同时间轴画布，另有带改动范围（局部 tick）的提交——范围只活在这一次提交里，随值交给字段（字段须实现
-    // IRangedValueProperty）。不带参数的提交、空列表 = 整条（交 null）。范围原样交出，不合并（去重归插件）。
+    // IRangedValueProperty）。不带范围的提交、空列表 = 整条（交 null）。范围原样交出，不合并（去重归插件）。
     sealed class TimelineSession(PluginCanvas view, IDataProperty<PropertyValue> field, ICanvasTimeAxis timeAxis, ICanvasPitchAxis pitchAxis)
         : Session(view, field), ITimelineLaneCanvasHost
     {
         public ICanvasTimeAxis TimeAxis => timeAxis;
         public ICanvasPitchAxis PitchAxis => pitchAxis;
 
-        public void CommitValue(IReadOnlyList<TuneLab.Foundation.Range> modifiedTickRanges)
+        public bool CommitValue(PropertyValue value, IReadOnlyList<TuneLab.Foundation.Range> modifiedTickRanges)
         {
             ArgumentNullException.ThrowIfNull(modifiedTickRanges);
             var ranges = new List<(double Start, double End)>(modifiedTickRanges.Count);
@@ -1048,7 +1025,7 @@ internal sealed class PluginCanvas : Component
             mCommitRanges = ranges.Count > 0 ? ranges : null;
             try
             {
-                CommitValue();
+                return CommitValue(value);
             }
             finally
             {

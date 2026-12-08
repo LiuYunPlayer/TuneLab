@@ -6,11 +6,11 @@ namespace TuneLab.TestPlugins.V1Voice;
 
 // 画布（CanvasConfig）演示：音素内部的拉伸曲线——横向等距的若干控制点，纵向拖动改值（0..1）。
 // 值 = { "points": [y0, …], "note": "…" }，默认 {}（未设 = 线性、无备注）。顶层用对象：加成员只是多一个键，不必换形状。
-// 覆盖：绘制（网格 / 折线 / 控制点 / 文字）、悬停（Move / Leave；Enter 之后宿主保证紧跟一个 Move）、按下 EditScope 宣告编辑、拖动写草稿、松手提交（一个撤销步骤）、
+// 覆盖：绘制（网格 / 折线 / 控制点 / 文字）、悬停（Move / Leave；Enter 之后宿主保证紧跟一个 Move）、按下 EditScope 宣告编辑、拖动改手里的值、松手提交（一个撤销步骤）、
 // 双击控制点复位为线性、滚轮微调指针所在竖列的控制点（只在列上置 Handled，列间照常滚面板；停顿后才提交）、
-// 键盘（画布有焦点时）：↑ / ↓ 微调指针所在竖列的控制点（按住连发，松开才提交）、拖动中按 Esc 取消（丢弃草稿）、
+// 键盘（画布有焦点时）：↑ / ↓ 微调指针所在竖列的控制点（按住连发，松开才提交）、拖动中按 Esc 取消（丢掉手里的值）、
 // 取值：声明时从 context 取出各选中对象的值交给工厂（宿主不把值读回给控件）；多选逐点合并——各对象一致的点实心、不一致的空心；
-// 收起摘要在声明时算好。草稿由控件自己持有（写给宿主的同时记下，画的就是它）。
+// 收起摘要在声明时算好。改动中的值由控件自己持有（宿主不代为保管、也不读回），画的就是它。
 // 弹出（右键）：PopupMenu 当操作菜单——点上右键有"复位这个点 / 输入数值"，任意处有"编辑备注 / 全部复位"；
 // "输入数值"在右上角数值标签处弹 PopupTextBox（传画字的参数，框正好盖在字上）；"编辑备注"弹多行文本框盖在居中画的备注上；
 // "全部复位"先经 DialogService.Confirm 确认。
@@ -95,19 +95,51 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
         return first;
     }
 
-    // 现在画的：有草稿画草稿，否则画各对象的合并。
-    (double Y, bool Known)[] Points() => mDraft is { } draft ? Read(draft) : Merge(values);
-    string NoteText() => mDraft is { } draft ? ReadNote(draft) : AllEqual(values) ? ReadNote(values[0]) : "";
+    // 现在画的：改过就画自己手里的，否则画各对象的合并。
+    (double Y, bool Known)[] Points() => mHeld is { } held ? Read(held) : Merge(values);
+    string NoteText() => mHeld is { } held ? ReadNote(held) : AllEqual(values) ? ReadNote(values[0]) : "";
 
-    // 改值的起点：有草稿从草稿改；多选各对象一致从那个值改；不一致时没有一个真实的值可依，从空对象开始——
+    // 改值的起点：改过就从手里的改；多选各对象一致从那个值改；不一致时没有一个真实的值可依，从空对象开始——
     // 提交时同一个值写到全部对象，各对象自己的其余成员（如备注）随之被覆盖。
-    PropertyValue Base => mDraft ?? (AllEqual(values) ? values[0] : PropertyObject.Empty);
+    PropertyValue Base => mHeld ?? (AllEqual(values) ? values[0] : PropertyObject.Empty);
 
-    // 写草稿：交给宿主保管（提交时写进工程），同时自己记下——宿主不读回给控件，画的是自己手里这个。
-    void Draft(PropertyValue value)
+    // 改值只改自己手里的；第一次改就宣告编辑——提交前面板不刷新、实例不被换掉（不然手里的值会随实例一起丢掉）。
+    void Change(PropertyValue value)
     {
-        if (host.SetValue(value))
-            mDraft = value;
+        mHeld = value;
+        mUncommittedEdit ??= host.EditScope();
+        host.Invalidate();
+    }
+
+    // 把手里的值交给宿主（一个撤销步骤），再结束宣告。没改过就什么都不做。提交后手里的值留着：宿主不因画布自己的
+    // 提交作废实例，这一帧仍由本实例画，直到按新声明换实例——清掉就会闪回旧值。
+    void Commit()
+    {
+        if (mUncommittedEdit == null)
+            return;
+        // 被拒（实例已作废、别处另一次编辑在途……）就退回最近一次写进去的值（没有就是声明给的值）——别把没写进去的值
+        // 当成下一次编辑的起点。
+        if (mHeld is { } held)
+        {
+            if (host.CommitValue(held))
+                mCommitted = held;
+            else
+            {
+                mHeld = mCommitted;
+                host.Invalidate();
+            }
+        }
+        mUncommittedEdit.Dispose();
+        mUncommittedEdit = null;
+    }
+
+    // 取消：丢掉手里的值、回到最近一次写进去的值，结束宣告。宿主那边什么都不用做——本来就没交给它。
+    void Discard()
+    {
+        mHeld = mCommitted;   // 退回本实例最近一次写进去的值（没有就是声明给的值）
+        mUncommittedEdit?.Dispose();
+        mUncommittedEdit = null;
+        host.Invalidate();
     }
 
     // 换掉（member 为 null 则删掉）一个成员，其余成员原样保留。
@@ -207,8 +239,8 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
         {
             var points = Points();
             points[hit] = (LinearAt(hit), true);
-            Draft(Write(points));
-            host.CommitValue();
+            Change(Write(points));
+            Commit();
             return;
         }
         mDragging = hit;
@@ -224,7 +256,7 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
         {
             var points = Points();
             points[mDragging] = (ValueAt(e.Position.Y), true);
-            Draft(Write(points));
+            Change(Write(points));
             return;
         }
         UpdateHover(e.Position);
@@ -247,7 +279,7 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
         if (mDragging < 0)
             return;   // 按下时没命中控制点
         mDragging = -1;
-        host.CommitValue();   // 拖动过才有草稿；只是点了一下就没有草稿，这里什么都不做
+        Commit();   // 拖动过才有要提交的值；只是点了一下就没有，这里什么都不做
         EndDrag();
         host.Invalidate();
     }
@@ -272,24 +304,24 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
         e.Handled = true;
         var points = Points();
         points[hit] = (Math.Clamp(points[hit].Y + 0.05 * Math.Sign(e.Delta.Y), 0, 1), true);
-        Draft(Write(points));
+        Change(Write(points));
         CommitWhenIdle();
     }
 
     // 滚轮没有"松手"：停下 400ms 再提交，一段连续滚动只成一个撤销步骤。await 之后回到主线程，可以直接用 host。
-    // 这期间草稿一直在，面板不刷新、实例不会被换掉；草稿若被宿主丢弃（如外部改了值），这里再调 CommitValue 也只是空操作。
+    // 这期间一直宣告着编辑，面板不刷新、实例不会被换掉；实例若被宿主作废（如外部改了值），这里再提交也只是空操作（返回 false）。
     async void CommitWhenIdle()
     {
         int ticket = ++mScrollTicket;
         await Task.Delay(400);
         if (ticket == mScrollTicket)
-            host.CommitValue();
+            Commit();
     }
 
     int mScrollTicket;
 
-    // ↑ / ↓：微调指针所在竖列的控制点（每次 0.05）。每次按下（含按住时系统的重复）都改草稿，松开才提交——
-    // 按住调一段只成一个撤销步骤。Esc：拖动中取消，丢弃草稿回到工程里的值。
+    // ↑ / ↓：微调指针所在竖列的控制点（每次 0.05）。每次按下（含按住时系统的重复）都改手里的值，松开才提交——
+    // 按住调一段只成一个撤销步骤。Esc：拖动中取消，丢掉手里的值回到工程里的值。
     // 只吞用到的键（置 Handled）；指针不在列上、或别的键，照常冒泡给快捷键。
     public void OnKeyDown(CanvasKeyEvent e)
     {
@@ -297,9 +329,8 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
         {
             e.Handled = true;
             mDragging = -1;
-            host.DiscardValue();   // 取消：丢掉草稿回到工程里的值……
-            mDraft = null;
-            EndDrag();             // ……再结束编辑——两件事各说各的
+            Discard();   // 取消：丢掉手里的值回到工程里的值……
+            EndDrag();   // ……再结束拖动的宣告——两件事各说各的
             host.Invalidate();
             return;
         }
@@ -309,7 +340,7 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
         e.Handled = true;
         var points = Points();
         points[hit] = (Math.Clamp(points[hit].Y + 0.05 * direction, 0, 1), true);
-        Draft(Write(points));
+        Change(Write(points));
     }
 
     public void OnKeyUp(CanvasKeyEvent e)
@@ -317,12 +348,12 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
         if (e.Key is not (CanvasKey.ArrowUp or CanvasKey.ArrowDown) || mDragging >= 0)
             return;
         e.Handled = true;
-        host.CommitValue();   // 没有草稿（按下时指针不在列上）则什么都不做
+        Commit();   // 没改过（按下时指针不在列上）则什么都不做
     }
 
     Point? mPointer;   // 指针在画布内的位置（Move 记下，Leave 清掉）；新实例由宿主补发的 Enter + Move 带来
 
-    // 右键菜单：值写成命令名，拿到后自己分派。弹出期间值若被别处改了，本实例已作废：SetValue 返回 false、什么都不写。
+    // 右键菜单：值写成命令名，拿到后自己分派。弹出期间值若被别处改了，本实例已作废：CommitValue 返回 false、什么都不写。
     async void ShowMenu(Point at)
     {
         int hit = HitTest(at);
@@ -353,8 +384,8 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
             case "reset-all":
                 if (await host.DialogService.Confirm("Reset Curve", "Reset every point to linear? The note is kept."))
                 {
-                    Draft(WithMember(Base, "points", null));
-                    host.CommitValue();
+                    Change(WithMember(Base, "points", null));
+                    Commit();
                 }
                 break;
         }
@@ -364,8 +395,8 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
     {
         var points = Points();
         points[index] = (Math.Clamp(y, 0, 1), true);
-        Draft(Write(points));
-        host.CommitValue();
+        Change(Write(points));
+        Commit();
     }
 
     // 在右上角数值标签处弹文本框：矩形与样式就是 Render 里画标签用的那两个，框正好盖在字上。
@@ -386,8 +417,8 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
         string? text = await host.PopupTextBox(NoteText(), NoteBounds, options: NoteBox);
         if (text == null)
             return;
-        Draft(WithMember(Base, "note", text.Length == 0 ? (PropertyValue?)null : PropertyValue.Create(text)));
-        host.CommitValue();
+        Change(WithMember(Base, "note", text.Length == 0 ? (PropertyValue?)null : PropertyValue.Create(text)));
+        Commit();
     }
 
     void EndDrag()
@@ -396,7 +427,9 @@ sealed class StretchCurveCanvas(ICanvasHost host, IReadOnlyList<PropertyValue> v
         mDragEdit = null;
     }
 
-    PropertyValue? mDraft;   // 写给宿主的草稿（自己记一份来画）；提交后留着它，直到按新声明换实例
+    PropertyValue? mHeld;               // 自己手里的值（改过才有）；提交后留着它，直到按新声明换实例
+    PropertyValue? mCommitted;          // 本实例最近一次写进工程的值
+    IDisposable? mUncommittedEdit;      // 改了还没提交期间的编辑宣告；非 null = 有未提交的改动
     int mHover = -1;
     int mDragging = -1;
     IDisposable? mDragEdit;   // 拖动期间的编辑作用域（按下时 EditScope、松开或 Esc 时结束）

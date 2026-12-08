@@ -15,7 +15,7 @@ namespace TuneLab.SDK;
 //
 // 值：一个 PropertyValue 整值，形状由插件自定（宿主不解读，读取时须自行校验）；**没有默认值**，没设过 = 不存值（读到 Null）。
 // 值从声明上下文取（各声明视图的 TimelineLaneCanvases，按 id），由工厂捕获交给控件；实例寿命 = 一次声明，与 CanvasConfig 同一套契约。
-// 提交时说明改了哪几段：ITimelineLaneCanvasHost.CommitValue(modifiedTickRanges)；整条替换时用不带参数的 CommitValue()。
+// 提交时说明改了哪几段：ITimelineLaneCanvasHost.CommitValue(value, modifiedTickRanges)；整条替换时用不带范围的 CommitValue(value)。
 // 合成侧经上下文的 TimelineLaneCanvases 拿到同一份值（ISynthesisTimelineLaneCanvas）。
 //
 // 孤儿数据：从声明里消失的 id，值照样存着、写进工程，只是不显示、不给合成；重新声明（如换回原来的声源）即原样恢复。

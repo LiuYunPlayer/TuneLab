@@ -13,7 +13,7 @@ namespace TuneLab.TestPlugins.V1Voice;
 //   跨过速度变化处与按秒插值的合成严格一致（别只换算控制点再连直线）；左上角标出这块覆盖的秒数（XToSecond(0) 到 XToSecond(Width)）。
 // · 露出范围（VisibleBounds）：采样只算露出来的那几列（放大后画布可能上万像素宽）。
 // · 按尺寸排版：窄（< 72）或矮（< 56）时只画曲线，不画文字。
-// · 交互：点空白处加点、拖点移动（按下写草稿、松手提交）、右键点删除；点左上角符号弹 PopupTextBox 改符号；
+// · 交互：点空白处加点、拖点移动（按下改手里的值、松手提交）、右键点删除；点左上角符号弹 PopupTextBox 改符号；
 //   右键空白处弹 PopupMenu 选语言（当前语言标在项尾，不往前加符号——加在前面会让这一项文字错位）/ 清空曲线。
 // 值由插件自定形状，读取时一律校验：形状不对的部分按默认处理。
 sealed class LaneDemoCanvas(ITimelineCanvasHost host, PropertyValue value, string label) : ICanvasControl
@@ -47,7 +47,7 @@ sealed class LaneDemoCanvas(ITimelineCanvasHost host, PropertyValue value, strin
     static readonly string[] Languages = ["zh", "ja", "en"];
 
     // —— 值 ——
-    PropertyValue Current => mDraft ?? value;
+    PropertyValue Current => mHeld ?? value;
 
     static List<(double Time, double Value)> ReadCurve(PropertyValue value)
     {
@@ -88,10 +88,33 @@ sealed class LaneDemoCanvas(ITimelineCanvasHost host, PropertyValue value, strin
         => WithMember(current, "curve", points.Count == 0 ? (PropertyValue?)null : new PropertyArray(points
             .Select(p => (PropertyValue)new PropertyArray([PropertyValue.Create(p.Time), PropertyValue.Create(p.Value)])).ToList()));
 
-    void Draft(PropertyValue next)
+    // 改值只改自己手里的（宿主不代为保管、也不读回）；第一次改就宣告编辑——提交前面板不刷新、实例不被换掉。
+    void Change(PropertyValue next)
     {
-        if (host.SetValue(next))
-            mDraft = next;
+        mHeld = next;
+        mUncommittedEdit ??= host.EditScope();
+        host.Invalidate();
+    }
+
+    // 把手里的值交给宿主（一个撤销步骤），再结束宣告。没改过就什么都不做。提交后手里的值留着：宿主不因画布自己的
+    // 提交作废实例，这一帧仍由本实例画，直到按新声明换实例。
+    void Commit()
+    {
+        if (mUncommittedEdit == null)
+            return;
+        // 被拒就退回最近一次写进去的值（没有就是声明给的值）——别把没写进去的值当成下一次编辑的起点。
+        if (mHeld is { } held)
+        {
+            if (host.CommitValue(held))
+                mCommitted = held;
+            else
+            {
+                mHeld = mCommitted;
+                host.Invalidate();
+            }
+        }
+        mUncommittedEdit.Dispose();
+        mUncommittedEdit = null;
     }
 
     // —— 坐标：秒（距起点）↔ x 经宿主的时间轴；值 ↔ y 在面板高度里 ——
@@ -180,8 +203,8 @@ sealed class LaneDemoCanvas(ITimelineCanvasHost host, PropertyValue value, strin
             {
                 var points = ReadCurve(Current);
                 points.RemoveAt(hit);
-                Draft(WriteCurve(Current, points));
-                host.CommitValue();
+                Change(WriteCurve(Current, points));
+                Commit();
                 mHot = -1;
                 return;
             }
@@ -206,7 +229,7 @@ sealed class LaneDemoCanvas(ITimelineCanvasHost host, PropertyValue value, strin
             curve.Add((Math.Max(0, OffsetAt(e.Position.X)), ValueAt(e.Position.Y)));
             curve.Sort((a, b) => a.Time.CompareTo(b.Time));
             index = curve.FindIndex(p => p.Time == Math.Max(0, OffsetAt(e.Position.X)));
-            Draft(WriteCurve(Current, curve));
+            Change(WriteCurve(Current, curve));
         }
         mDragging = index;
         mDragEdit = host.EditScope();
@@ -223,7 +246,7 @@ sealed class LaneDemoCanvas(ITimelineCanvasHost host, PropertyValue value, strin
             var moved = points[mDragging];
             points.Sort((a, b) => a.Time.CompareTo(b.Time));
             mDragging = points.IndexOf(moved);
-            Draft(WriteCurve(Current, points));
+            Change(WriteCurve(Current, points));
             return;
         }
         int hot = HitTest(e.Position);
@@ -248,7 +271,7 @@ sealed class LaneDemoCanvas(ITimelineCanvasHost host, PropertyValue value, strin
         if (e.Button != CanvasMouseButton.Primary || mDragging < 0)
             return;
         mDragging = -1;
-        host.CommitValue();   // 加点 / 拖点都写过草稿：提交成一个撤销步骤
+        Commit();   // 加点 / 拖点都改过手里的值：提交成一个撤销步骤
         mDragEdit?.Dispose();
         mDragEdit = null;
     }
@@ -258,8 +281,8 @@ sealed class LaneDemoCanvas(ITimelineCanvasHost host, PropertyValue value, strin
         string? text = await host.PopupTextBox(ReadText(Current, "symbol"), SymbolBounds, SymbolStyle);
         if (text == null)
             return;
-        Draft(WithMember(Current, "symbol", text.Length > 0 ? PropertyValue.Create(text) : (PropertyValue?)null));
-        host.CommitValue();
+        Change(WithMember(Current, "symbol", text.Length > 0 ? PropertyValue.Create(text) : (PropertyValue?)null));
+        Commit();
     }
 
     // 右键菜单：值写成命令名，拿到后自己分派。
@@ -276,13 +299,15 @@ sealed class LaneDemoCanvas(ITimelineCanvasHost host, PropertyValue value, strin
         if (picked is not { } command || !command.ToString(out var name))
             return;
         if (name.StartsWith("lang:", StringComparison.Ordinal))
-            Draft(WithMember(Current, "lang", PropertyValue.Create(name[5..])));
+            Change(WithMember(Current, "lang", PropertyValue.Create(name[5..])));
         else if (name == "clear")
-            Draft(WithMember(Current, "curve", null));
-        host.CommitValue();
+            Change(WithMember(Current, "curve", null));
+        Commit();
     }
 
-    PropertyValue? mDraft;
+    PropertyValue? mHeld;                 // 自己手里的值（改过才有）
+    PropertyValue? mCommitted;          // 本实例最近一次写进工程的值
+    IDisposable? mUncommittedEdit;        // 改了还没提交期间的编辑宣告；非 null = 有未提交的改动
     int mDragging = -1;
     int mHot = -1;
     IDisposable? mDragEdit;

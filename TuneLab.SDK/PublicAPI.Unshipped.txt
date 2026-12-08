@@ -230,17 +230,15 @@ TuneLab.SDK.ICanvasDrawing.PushOpacity(double opacity) -> System.IDisposable!
 TuneLab.SDK.ICanvasDrawing.PushTransform(System.Numerics.Matrix3x2 transform) -> System.IDisposable!
 TuneLab.SDK.ICanvasHost
 TuneLab.SDK.ICanvasHost.BeginEdit() -> void
-TuneLab.SDK.ICanvasHost.CommitValue() -> void
+TuneLab.SDK.ICanvasHost.CommitValue(TuneLab.Foundation.PropertyValue value) -> bool
 TuneLab.SDK.ICanvasHost.DevicePixelRatio.get -> double
 TuneLab.SDK.ICanvasHost.DialogService.get -> TuneLab.SDK.IDialogService!
-TuneLab.SDK.ICanvasHost.DiscardValue() -> void
 TuneLab.SDK.ICanvasHost.EndEdit() -> void
 TuneLab.SDK.ICanvasHost.Height.get -> double
 TuneLab.SDK.ICanvasHost.Invalidate() -> void
 TuneLab.SDK.ICanvasHost.IsBackground.get -> bool
 TuneLab.SDK.ICanvasHost.PopupMenu(TuneLab.Foundation.Rect anchor, System.Collections.Generic.IReadOnlyList<TuneLab.SDK.ComboBoxItem>! items) -> System.Threading.Tasks.Task<TuneLab.Foundation.PropertyValue?>!
 TuneLab.SDK.ICanvasHost.PopupTextBox(string! text, TuneLab.Foundation.Rect bounds, TuneLab.SDK.CanvasTextStyle? style = null, TuneLab.SDK.CanvasTextBoxOptions? options = null) -> System.Threading.Tasks.Task<string?>!
-TuneLab.SDK.ICanvasHost.SetValue(TuneLab.Foundation.PropertyValue value) -> bool
 TuneLab.SDK.ICanvasHost.VisibleBounds.get -> TuneLab.Foundation.Rect
 TuneLab.SDK.ICanvasHost.Width.get -> double
 TuneLab.SDK.ICanvasPitchAxis
@@ -290,7 +288,7 @@ TuneLab.SDK.ITimeConverter
 TuneLab.SDK.ITimeConverter.ToSeconds(System.Collections.Generic.IReadOnlyList<double>! ticks) -> double[]!
 TuneLab.SDK.ITimeConverter.ToTicks(System.Collections.Generic.IReadOnlyList<double>! seconds) -> double[]!
 TuneLab.SDK.ITimelineLaneCanvasHost
-TuneLab.SDK.ITimelineLaneCanvasHost.CommitValue(System.Collections.Generic.IReadOnlyList<TuneLab.Foundation.Range>! modifiedTickRanges) -> void
+TuneLab.SDK.ITimelineLaneCanvasHost.CommitValue(TuneLab.Foundation.PropertyValue value, System.Collections.Generic.IReadOnlyList<TuneLab.Foundation.Range>! modifiedTickRanges) -> bool
 TuneLab.SDK.ITimelineLaneCanvasHost.PitchAxis.get -> TuneLab.SDK.ICanvasPitchAxis!
 TuneLab.SDK.ITimelineLaneCanvasHost.TimeAxis.get -> TuneLab.SDK.ICanvasTimeAxis!
 TuneLab.SDK.IVoiceSynthesisContext.InvalidateNotes(System.Collections.Generic.IEnumerable<string!>! noteIds) -> void

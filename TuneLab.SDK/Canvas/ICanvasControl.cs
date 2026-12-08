@@ -6,7 +6,7 @@ namespace TuneLab.SDK;
 // 宿主保证每个实例收到的事件成对：Enter / Leave 严格交替（换了实例、或画布出现在静止的指针下时，宿主主动发一次 Enter，
 // 不等用户动鼠标——悬停之类的状态应在 Enter 里按其位置算出）；
 // 每个 Up 都有本实例收到过的对应 Down；鼠标捕获意外丢失（如按着时切走窗口）时补发 Up（IsClick = false）。
-// 一次操作要防被打断（实例被换掉），就在操作开始时写草稿（见 ICanvasHost.SetValue）；没写草稿的拖动可能中途换实例——
+// 一次操作要防被打断（实例被换掉），就在操作开始时 BeginEdit（见 ICanvasHost）；没宣告编辑的拖动可能中途换实例——
 // 新实例收不到那次抬起，按"没在拖动"即可。
 // 回调抛出的异常由宿主记录（标明来源插件），此后该实例不再被调用，直到下次重建。
 //
@@ -14,7 +14,7 @@ namespace TuneLab.SDK;
 public interface ICanvasControl
 {
     // 宿主需要重画时调用（尺寸变化、ICanvasHost.Invalidate 之后……）。只画、不改状态；尺寸读 ICanvasHost，值是你自己持有的
-    //（声明时交给工厂的值，或你写的草稿）。
+    //（声明时交给工厂的值，或操作途中你自己改出来、还没提交的值）。
     // 宿主先画好底（与宿主输入框同款的深色圆角底），插件画在它上面。
     void Render(ICanvasDrawing drawing) { }
 

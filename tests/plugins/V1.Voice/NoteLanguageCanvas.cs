@@ -27,7 +27,7 @@ sealed class NoteLanguageCanvas(ITimelineCanvasHost host, PropertyValue value, i
 
     static string? Read(PropertyValue value) => value.ToString(out var text) && text.Length > 0 ? text : null;
 
-    PropertyValue Current => mDraft ?? value;
+    PropertyValue Current => mHeld ?? value;
 
     // 标签的位置：音符那一行的下沿往下一点，靠块的左缘。
     Rect LabelBounds(ICanvasDrawing? d = null)
@@ -92,13 +92,11 @@ sealed class NoteLanguageCanvas(ITimelineCanvasHost host, PropertyValue value, i
         if (picked is not { } choice || !choice.ToString(out var code))
             return;
         var next = code.Length > 0 ? PropertyValue.Create(code) : PropertyValue.Null;
-        if (host.SetValue(next))
-        {
-            mDraft = next;
-            host.CommitValue();
-        }
+        // 选一下就是一次完整的编辑：直接提交。写成功了记下来画（宿主不读回给控件，这一帧仍由本实例画，直到按新声明换实例）。
+        if (host.CommitValue(next))
+            mHeld = next;
     }
 
-    PropertyValue? mDraft;
+    PropertyValue? mHeld;   // 自己提交过的值
     bool mHot;
 }

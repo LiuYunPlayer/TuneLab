@@ -9,7 +9,7 @@ namespace TuneLab.TestPlugins.V1Voice;
 // 没设过（Null）= 没有标记。覆盖：
 // · 整条时间轴：part 裁剪外照样画、照样能加（宿主盖遮罩）；原点画一条竖线，拆分后右半的原点仍在原处（偏移由宿主维护）。
 // · 音高轴：格子与背后音符区的琴键对齐（PitchToY(n) = n 号键下沿）。
-// · 改动范围：加 / 拖 / 删提交时带上受影响的那几拍（CommitValue(ranges)，重复的自己去掉）；会话订阅后只重合成相交的块（状态带可见）。
+// · 改动范围：加 / 拖 / 删提交时带上受影响的那几拍（CommitValue(value, ranges)，重复的自己去掉）；会话订阅后只重合成相交的块（状态带可见）。
 // · IsBackground：作背景只画格子，不画文字与原点线。
 // · 事件归属：只接自己用的按下（左键、右键点中格子）并置 Handled；中键、空白处右键不接，冒泡给宿主。
 //   空白处左键演示"按下不接、拖动再认领"：按下不接（宿主有自己的手势就归宿主），按着拖过几像素才在移动里置 Handled 认领，
@@ -29,7 +29,7 @@ sealed class TimelineDemoCanvas(ITimelineLaneCanvasHost host, PropertyValue valu
     static readonly CanvasBrush LabelBrush = CanvasBrush.Solid(Color.FromArgb(170, 255, 255, 255));
     static readonly CanvasTextStyle LabelStyle = CanvasTextStyle.Create().WithFontSize(10).WithAlignment(CanvasAlignment.LeftTop);
 
-    PropertyValue Current => mDraft ?? value;
+    PropertyValue Current => mHeld ?? value;
 
     // 读值一律校验：形状不对的标记跳过。
     public static List<(double Tick, int Pitch)> ReadMarks(PropertyValue value)
@@ -98,18 +98,45 @@ sealed class TimelineDemoCanvas(ITimelineLaneCanvasHost host, PropertyValue valu
     (double Tick, int Pitch) CellAt(Point at)
         => (Math.Floor(host.TimeAxis.XToTick(at.X) / MarkLength) * MarkLength, (int)Math.Floor(host.PitchAxis.YToPitch(at.Y)));
 
-    void Draft(List<(double Tick, int Pitch)> marks)
+    // 改值只改自己手里的（宿主不代为保管、也不读回）；第一次改就宣告编辑——提交前面板不刷新、实例不被换掉。
+    void Change(List<(double Tick, int Pitch)> marks)
     {
-        var next = WriteMarks(marks);
-        if (host.SetValue(next))
-            mDraft = next;
+        mHeld = WriteMarks(marks);
+        mUncommittedEdit ??= host.EditScope();
+        host.Invalidate();
     }
 
     static TuneLab.Foundation.Range SpanOf((double Tick, int Pitch) mark) => new(mark.Tick, mark.Tick + MarkLength);
 
-    // 提交并带上改动范围：去掉重复的段（原位置与落点在同一拍、只换了音高时就是同一段）——宿主原样转发，不替插件合并。
+    // 把手里的值交给宿主并带上改动范围：去掉重复的段（原位置与落点在同一拍、只换了音高时就是同一段）——宿主原样转发，
+    // 不替插件合并。再结束宣告。提交后手里的值留着：这一帧仍由本实例画，直到按新声明换实例。
     void Commit(params (double Tick, int Pitch)[] changed)
-        => host.CommitValue(changed.Select(SpanOf).Distinct().ToList());
+    {
+        if (mUncommittedEdit == null)
+            return;
+        // 被拒就退回最近一次写进去的值（没有就是声明给的值）——别把没写进去的值当成下一次编辑的起点。
+        if (mHeld is { } held)
+        {
+            if (host.CommitValue(held, changed.Select(SpanOf).Distinct().ToList()))
+                mCommitted = held;
+            else
+            {
+                mHeld = mCommitted;
+                host.Invalidate();
+            }
+        }
+        mUncommittedEdit.Dispose();
+        mUncommittedEdit = null;
+    }
+
+    // 取消：丢掉手里的值、回到最近一次写进去的值，结束宣告。
+    void Discard()
+    {
+        mHeld = mCommitted;   // 退回本实例最近一次写进去的值（没有就是声明给的值）
+        mUncommittedEdit?.Dispose();
+        mUncommittedEdit = null;
+        host.Invalidate();
+    }
 
     public void OnMouseDown(CanvasMouseButtonEvent e)
     {
@@ -122,7 +149,7 @@ sealed class TimelineDemoCanvas(ITimelineLaneCanvasHost host, PropertyValue valu
             e.Handled = true;
             var removed = marks[hit];
             marks.RemoveAt(hit);
-            Draft(marks);
+            Change(marks);
             Commit(removed);
             mHot = -1;
             return;
@@ -152,7 +179,7 @@ sealed class TimelineDemoCanvas(ITimelineLaneCanvasHost host, PropertyValue valu
             return;
         marks.Add(cell);
         mPainted.Add(cell);
-        Draft(marks);
+        Change(marks);
     }
 
     public void OnMouseMove(CanvasMouseEvent e)
@@ -181,7 +208,7 @@ sealed class TimelineDemoCanvas(ITimelineLaneCanvasHost host, PropertyValue valu
             if (marks[mDragging] != cell)
             {
                 marks[mDragging] = cell;
-                Draft(marks);
+                Change(marks);
             }
             return;
         }
@@ -215,7 +242,7 @@ sealed class TimelineDemoCanvas(ITimelineLaneCanvasHost host, PropertyValue valu
                 if (!current.Contains(cell))
                 {
                     current.Add(cell);
-                    Draft(current);
+                    Change(current);
                     Commit(cell);
                 }
             }
@@ -226,10 +253,10 @@ sealed class TimelineDemoCanvas(ITimelineLaneCanvasHost host, PropertyValue valu
         var marks = ReadMarks(Current);
         int index = mDragging;
         mDragging = -1;
-        // 按最终结果报：拖回原处 = 没改，丢掉草稿、什么都不报；否则报原位置（新加的没有）与落点。
+        // 按最终结果报：拖回原处 = 没改，丢掉手里的值、什么都不报；否则报原位置（新加的没有）与落点。
         if (index < marks.Count && mOrigin == marks[index])
         {
-            host.DiscardValue();
+            Discard();
         }
         else
         {
@@ -253,7 +280,9 @@ sealed class TimelineDemoCanvas(ITimelineLaneCanvasHost host, PropertyValue valu
         }
     }
 
-    PropertyValue? mDraft;
+    PropertyValue? mHeld;               // 自己手里的值（改过才有）
+    PropertyValue? mCommitted;          // 本实例最近一次写进工程的值
+    IDisposable? mUncommittedEdit;      // 改了还没提交期间的编辑宣告；非 null = 有未提交的改动
     (double Tick, int Pitch)? mOrigin;
     int mDragging = -1;
     int mHot = -1;

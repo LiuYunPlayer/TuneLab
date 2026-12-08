@@ -171,7 +171,7 @@ public sealed class TestVoiceEngine : IVoiceSynthesisEngine
     {
         string partId = context.Part.PartId;
         var noteIds = context.Notes.Select(n => n.Id).ToList();
-        // 插件自绘画布（验证 CanvasConfig：绘制 / 鼠标与键盘交互 / 草稿 + 提交 / 多选合并 / 收起摘要 / 弹出），见 StretchCurveCanvas；
+        // 插件自绘画布（验证 CanvasConfig：绘制 / 鼠标与键盘交互 / 宣告编辑 + 提交 / 多选合并 / 收起摘要 / 弹出），见 StretchCurveCanvas；
         // 画布图片与绘制状态（CanvasImage 位图 / SVG / 自生成像素、裁剪 / 透明度 / 变换、设备像素比、键盘），见 ImageDemoCanvas。
         // 值在声明时取：各选中 note 这个字段的值交给画布的工厂（宿主不把值读回给画布控件）。
         var notes = context.Notes.Select(n => n.Properties).ToList();
