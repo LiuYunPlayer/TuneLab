@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <!-- Reuse the existing friend-assembly access to host controls. -->
+    <AssemblyName>TuneLab.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="xunit" Version="2.6.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.5.4" />
+    <PackageReference Include="Avalonia.Headless" Version="11.3.15" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\TuneLab\TuneLab.csproj" />
+    <Compile Include="..\plugins\V1.Voice\ImageDemoCanvas.cs" Link="Samples\ImageDemoCanvas.cs" />
+    <Compile Include="..\plugins\V1.Voice\LaneDemoCanvas.cs" Link="Samples\LaneDemoCanvas.cs" />
+    <Compile Include="..\plugins\V1.Voice\StretchCurveCanvas.cs" Link="Samples\StretchCurveCanvas.cs" />
+    <Compile Include="..\plugins\V1.Voice\TimelineDemoCanvas.cs" Link="Samples\TimelineDemoCanvas.cs" />
+  </ItemGroup>
+</Project>
