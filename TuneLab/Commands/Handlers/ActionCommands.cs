@@ -284,7 +284,7 @@ internal sealed class ActionRunCommand : ICommand
         {
             // 可用性按【触发这一刻】重查：闸门在等用户裁决期间，用户可能已经自己动过界面（撤销栈被清空、
             // 焦点离开了编辑面）。ActionRegistry.Execute 用的就是同一份判据，故它给出原因就等于没跑。
-            var reason = ActionRegistry.Execute(id, plan.Argument);
+            var reason = ActionRegistry.ExecuteUnlessOperating(id, plan.Argument);
             return Result(id, plan, reason == null ? "ran" : "unavailable_meanwhile", reason ?? note, ctx);
         }));
     }

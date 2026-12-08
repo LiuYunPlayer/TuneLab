@@ -43,6 +43,20 @@ internal static class ActionRegistry
 
     public static IReadOnlyCollection<EditorAction> Actions => mActions.Values;
 
+    // 改工程的动作此刻为什么不能跑（null = 能跑）：由持有工程文档的一方注入（见 ExecuteUnlessOperating）。
+    public static System.Func<string?>? ProjectEditBlocked { get; set; }
+
+    // 同 Execute，外加全局闸门：用户操作进行中（拖动、键入、菜单开着……）改工程的动作一律不跑——否则它的改动会和那次
+    // 操作的未提交命令交错、被打进同一个撤销步骤，或者改掉那次操作已经捕获的对象。
+    // 命令面（外部调用方：拒绝并说明原因）与键盘分发（拖动中按了快捷键：忽略）走这里。菜单项的点击不走：
+    // 右键菜单开着本身就登记为一次操作，菜单项执行时菜单还没关，过闸门就会拦掉用户自己点的那一项。
+    public static string? ExecuteUnlessOperating(string id, string argument = "")
+    {
+        if (mActions.TryGetValue(id, out var action) && action.Kind == ActionKind.ProjectEdit && ProjectEditBlocked?.Invoke() is { } blocked)
+            return blocked;
+        return Execute(id, argument);
+    }
+
     public static bool TryGet(string id, out EditorAction action) => mActions.TryGetValue(id, out action!);
 
     // 首次注册序；未注册返回 int.MaxValue（排到末尾）。手势分发的同域撞键取胜也用它（注册序最小者胜，

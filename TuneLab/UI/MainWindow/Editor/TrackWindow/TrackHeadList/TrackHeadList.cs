@@ -121,6 +121,9 @@ internal class TrackHeadList : LayerPanel
                 }
 
             mTrackHeadList.mDependency.TrackVerticalAxis.BeginTrackDrag(indices, primary, grabOffsetY);
+            // 拖动期间只动画面、松手才按开拖时的序号重排：登记一次进行中的操作（见 IDataObject.BeginOperation），
+            // 别处的写入方不在这期间增删轨道。
+            mDragOperation = project.BeginOperation();
         }
 
         public void UpdateTrackHeadDrag(double pointerYInHost)
@@ -133,6 +136,9 @@ internal class TrackHeadList : LayerPanel
 
         public void EndTrackHeadDrag()
         {
+            var operation = mDragOperation;   // 提交之后结束
+            mDragOperation = null;
+            using var endOperation = operation;
             if (mDraggedHeads.Count == 0)
                 return;
 
@@ -165,6 +171,8 @@ internal class TrackHeadList : LayerPanel
 
         public void CancelTrackHeadDrag()
         {
+            mDragOperation?.Dispose();
+            mDragOperation = null;
             if (mDraggedHeads.Count == 0)
                 return;
 
@@ -175,6 +183,7 @@ internal class TrackHeadList : LayerPanel
         }
 
         readonly List<TrackHead> mDraggedHeads = new();
+        IDisposable? mDragOperation;   // 拖动期间的操作登记
 
         public void OnTrackListModified()
         {

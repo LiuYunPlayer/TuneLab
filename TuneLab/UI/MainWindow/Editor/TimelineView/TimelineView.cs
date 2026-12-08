@@ -250,6 +250,7 @@ internal partial class TimelineView : View
             return;
 
         mInputBpmTempo = tempo;
+        mBpmInputOperation = tempo.BeginOperation();   // 输入框开着 = 正在改它（见 IDataObject.BeginOperation）
         mBpmInput.Display(BpmString(tempo));
         mBpmInput.IsVisible = true;
         mBpmInput.Focus();
@@ -262,6 +263,7 @@ internal partial class TimelineView : View
             return;
 
         mInputMeterTimeSignature = timeSignature;
+        mMeterInputOperation = timeSignature.BeginOperation();
         mMeterInput.Display(MeterString(timeSignature));
         mMeterInput.IsVisible = true;
         mMeterInput.Focus();
@@ -270,6 +272,7 @@ internal partial class TimelineView : View
 
     void OnBpmInputComplete()
     {
+        using var operation = TakeOperation(ref mBpmInputOperation);   // 提交之后结束
         if (mInputBpmTempo == null)
             return;
 
@@ -303,6 +306,7 @@ internal partial class TimelineView : View
 
     void OnMeterInputComplete()
     {
+        using var operation = TakeOperation(ref mMeterInputOperation);
         if (mInputMeterTimeSignature == null)
             return;
 
@@ -353,6 +357,15 @@ internal partial class TimelineView : View
 
     ITempo? mInputBpmTempo;
     ITimeSignature? mInputMeterTimeSignature;
+    IDisposable? mBpmInputOperation;      // 就地输入框开着期间的操作登记
+    IDisposable? mMeterInputOperation;
+
+    static IDisposable? TakeOperation(ref IDisposable? operation)
+    {
+        var taken = operation;
+        operation = null;
+        return taken;
+    }
     ITimeline? Timeline => mDependency.TimelineHolder.Value;
 
     readonly TextInput mBpmInput;

@@ -124,7 +124,7 @@ internal class EffectsController : StackPanel
     {
         if (mParts.Count == 0)
             return;
-        mAddButton?.OpenContextMenu(BuildEngineMenu(AddEffect));
+        mAddButton?.OpenContextMenu(BuildEngineMenu(AddEffect), mParts.FirstOrDefault());
     }
 
     // 结构操作统一形状：扇出到所有 part、共享文档一次 Commit、批完重建一次。
@@ -285,7 +285,7 @@ internal class EffectsController : StackPanel
             };
             typeLabel.PointerPressed += (_, e) =>
             {
-                typeLabel.OpenContextMenu(owner.BuildEngineMenu(type => owner.ReplaceEffect(mIndex, type)));
+                typeLabel.OpenContextMenu(owner.BuildEngineMenu(type => owner.ReplaceEffect(mIndex, type)), parts.FirstOrDefault());
                 e.Handled = true;
             };
 

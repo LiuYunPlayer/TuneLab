@@ -57,47 +57,31 @@ public static class IDataValueControllerExtension
         {
             mController = controller;
             mPropertyHolder = propertyHolder;
-            mController.ValueWillChange.Subscribe(() =>
-            {
-                if (Property == null)
-                    return;
-
-                // 编辑全程套一层 merge：中间态（每帧/每键的 Set）被纳入同一作用域，只发 canIgnore 中间通知、不发结果态，
-                // 直到 ValueCommitted 退出 merge 才发一次结果态。使"结果态 Modified = 用户提交"语义成立——面板重算
-                //（订阅结果态）只在提交时触发、拖动/输入过程中不触发；并把整段编辑归为一个撤销单元。
-                if (!mMerging)
-                {
-                    Property.BeginMergeNotify();
-                    mMerging = true;
-                }
-                // mHead 必须捕获在 BeginMergeNotify 之后：ValueChanged 里 DiscardTo(mHead) 只回退本次编辑写入的值，
-                // 绝不能把 BeginMergeNotify 命令一并回退——否则首个 ValueChanged 就把 merge 作用域撤销掉，flag 归 0，
-                // 此后每次 Set 都落在 flag=0 发结果态，使拖动/输入全程持续触发面板重算（merge 形同虚设）。
-                mHead = Property.Head;
-            }, s);
-
+            // 一次编辑 = 第一次真正改值 → ValueCommitted。ValueWillChange 不作开始：文本类控件获得焦点就发它，而获得焦点
+            // 不等于在改——只聚焦、不输入的文本框不能算进行中的操作（别处的写入方会被一个忘了失焦的框挡住），也不该留下
+            // 撤销步骤。开始时做三件事（BeginEdit）：
+            // · 登记一次进行中的操作（见 IDataObject.BeginOperation）：编辑期间别处的写入方据此让路；
+            // · 套一层 merge：中间态（每帧/每键的 Set）被纳入同一作用域，只发 canIgnore 中间通知、不发结果态，直到 ValueCommitted
+            //   退出 merge 才发一次结果态。使"结果态 Modified = 用户提交"语义成立——面板重算（订阅结果态）只在提交时触发、
+            //   拖动/输入过程中不触发；并把整段编辑归为一个撤销单元；
+            // · 捕获 mHead，且必须在 BeginMergeNotify 之后：DiscardTo(mHead) 只回退本次编辑写入的值，绝不能把 BeginMergeNotify
+            //   命令一并回退——否则 merge 作用域被撤销、flag 归 0，此后每次 Set 都发结果态（merge 形同虚设）。
             mController.ValueChanged.Subscribe(() =>
             {
-                if (Property == null)
+                // 编辑全程只认开始时的那个字段：途中 Holder 换了字段，这次编辑照样收尾在原字段上（见 mEditing）。
+                var property = mEditing ?? Property;
+                if (property == null)
                     return;
 
-               var value = mController.Value;
-                Property.DiscardTo(mHead);
-                Property.Set(value);
+                if (!mMerging)
+                    BeginEdit(property);
+
+                var value = mController.Value;
+                property.DiscardTo(mHead);
+                property.Set(value);
             }, s);
 
-            mController.ValueCommitted.Subscribe(() =>
-            {
-                if (Property == null)
-                    return;
-
-                EndMerge();
-                var head = Property.Head;
-                if (mHead == head)
-                    return;
-
-                Property.Commit();
-            }, s);
+            mController.ValueCommitted.Subscribe(FinishEdit, s);
 
             // 跟随属性内容变化刷新控件显示。订阅带 canIgnore 的形式，中间态(canIgnore==true)与结果态都刷新，
             // 使本控件能实时反映他处编辑（如钢琴窗拖动）对同一属性的中间过程，而不必等其提交。
@@ -105,16 +89,18 @@ public static class IDataValueControllerExtension
             // （注：这只刷新本字段控件的显示，与"面板重算只在提交时触发"无关——后者是另一处订阅结果态的消费者。）
             mPropertyHolder.When(p => p.Modified.AsEverytime()).Subscribe(_ => Refresh(), s);
 
-            mPropertyHolder.Modified.Subscribe(Refresh);
+            mPropertyHolder.Modified.Subscribe(Refresh, s);
 
             Refresh();
         }
 
         public void Dispose()
         {
-            // 兜底：编辑中途绑定被释放（如编辑时切换选中导致控件重绑）时补一次 EndMergeNotify，
-            // 否则 BeginMergeNotify 无配对、数据对象 merge 计数泄漏，将永不再发结果态。
-            EndMerge();
+            // 兜底：编辑中途绑定被释放（如编辑时切换选中导致控件重绑）时按失焦收尾——改过就提交、没改就撤掉括号。
+            // 只结束 merge 不收尾的话，这次编辑的命令留在未提交栈里，工程从此提交不了（别处的写入方也一直被挡）。
+            mDisposing = true;
+            FinishEdit();
+            EndOperation();
             s.DisposeAll();
         }
 
@@ -125,7 +111,43 @@ public static class IDataValueControllerExtension
                 return;
 
             mMerging = false;
-            Property?.EndMergeNotify();
+            mEditing?.EndMergeNotify();
+        }
+
+        // 结束这次编辑：改过就提交成一个撤销步骤，改回原值（Set 不压命令）就把剩下的一对 merge 括号撤掉、不留空步骤。
+        // 没开始过（只聚焦了一下）什么都不做。提交之后才结束操作登记：操作结束时数据已落定。
+        void FinishEdit()
+        {
+            if (!mMerging || mEditing is not { } property)
+                return;
+
+            bool changed = property.Head != mHead;
+            EndMerge();
+            if (changed)
+                property.Commit();
+            else
+                property.DiscardTo(mStartHead);
+            mEditing = null;
+            EndOperation();
+            // 编辑途中 Holder 换了字段：换的那一刻控件正在编辑（如文本框有焦点）、刷新被它跳过了——收尾后按当前字段补一次。
+            if (!mDisposing && !ReferenceEquals(Property, property))
+                Refresh();
+        }
+
+        void BeginEdit(IDataProperty<T> property)
+        {
+            mEditing = property;
+            mOperation = property.BeginOperation();
+            mStartHead = property.Head;
+            property.BeginMergeNotify();
+            mMerging = true;
+            mHead = property.Head;
+        }
+
+        void EndOperation()
+        {
+            mOperation?.Dispose();
+            mOperation = null;
         }
 
         // 按三态分派：原始值为 Multiple→DisplayMultiple、Invalid→DisplayNull，否则 coerce 成 T 走 Display。
@@ -161,6 +183,10 @@ public static class IDataValueControllerExtension
 
         Head mHead;
         bool mMerging;
+        IDisposable? mOperation;
+        bool mDisposing;
+        IDataProperty<T>? mEditing;   // 这次编辑开始时的字段（编辑中才有）：收尾一律落在它上面，不随 Holder 换字段而换
+        Head mStartHead;   // 开始编辑前（BeginMergeNotify 之前）的位置：没改动时撤回到这里
         readonly DisposableManager s = new();
 
         readonly IDataValueController<T> mController;

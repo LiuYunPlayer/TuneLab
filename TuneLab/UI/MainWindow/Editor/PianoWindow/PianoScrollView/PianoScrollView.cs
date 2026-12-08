@@ -84,6 +84,7 @@ internal partial class PianoScrollView : View, IPianoScrollView
         mAnchorDeleteOperation = new(this);
         mAnchorMoveOperation = new(this);
 
+        mDependency.PartHolder.WillModify.Subscribe(AbortOperation, s);   // 换 part 之前：放弃在途操作（见 AbortOperation）
         mDependency.PartHolder.Modified.Subscribe(Update, s);
         mDependency.PartHolder.Modified.Subscribe(ClearRegionSelection, s);   // 切 part：上一 part 的范围选区作废
         mDependency.PartHolder.Modified.Subscribe(ClearOverlays, s);          // 切 part：叠上去的画布实例跟着上一 part 的音符走
@@ -1716,6 +1717,7 @@ internal partial class PianoScrollView : View, IPianoScrollView
             return;
 
         mInputLyricNote = note;
+        mLyricInputOperation = note.BeginOperation();   // 输入框开着 = 正在改这个音符（见 IDataObject.BeginOperation）
         mLyricInput.Display(note.Lyric.Value);
         mLyricInput.IsVisible = true;
         mLyricInput.Focus();
@@ -1760,6 +1762,7 @@ internal partial class PianoScrollView : View, IPianoScrollView
 
     void OnLyricInputComplete()
     {
+        using var operation = TakeOperation(ref mLyricInputOperation);   // 提交之后结束
         if (mInputLyricNote == null)
             return;
 
@@ -1798,6 +1801,7 @@ internal partial class PianoScrollView : View, IPianoScrollView
             return;
 
         mInputPhonemeNote = note;
+        mPhonemeInputOperation = note.BeginOperation();
         mInputPhonemeIndex = index;
         mPhonemeInput.Display(display[index].Symbol);
         mPhonemeInput.IsVisible = true;
@@ -1807,6 +1811,7 @@ internal partial class PianoScrollView : View, IPianoScrollView
 
     void OnPhonemeInputComplete()
     {
+        using var operation = TakeOperation(ref mPhonemeInputOperation);
         if (mInputPhonemeNote == null)
             return;
 
@@ -1887,6 +1892,15 @@ internal partial class PianoScrollView : View, IPianoScrollView
 
     INote? mInputLyricNote = null;
     INote? mInputPhonemeNote = null;
+    IDisposable? mLyricInputOperation;     // 就地输入框开着期间的操作登记
+    IDisposable? mPhonemeInputOperation;
+
+    static IDisposable? TakeOperation(ref IDisposable? operation)
+    {
+        var taken = operation;
+        operation = null;
+        return taken;
+    }
     int mInputPhonemeIndex;
 
     const int LyricInputFontSize = 12;

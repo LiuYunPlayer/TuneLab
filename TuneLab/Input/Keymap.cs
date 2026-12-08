@@ -157,7 +157,7 @@ internal static class Keymap
     {
         if (Index().TryGetValue((scope, new KeyBinding(e.Key, e.KeyModifiers & KeyBinding.ModifierMask)), out var entry))
         {
-            ActionRegistry.Execute(entry.ActionId);
+            ActionRegistry.ExecuteUnlessOperating(entry.ActionId);
             return true;
         }
         return false;

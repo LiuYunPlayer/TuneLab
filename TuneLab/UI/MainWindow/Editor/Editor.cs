@@ -221,6 +221,7 @@ internal class Editor : DockPanel, PianoWindow.IDependency, TrackWindow.IDepende
         mFunctionBar.QuantizationChanged.Subscribe(mPianoWindow.Quantization.Set);
         mFunctionBar.QuantizationChanged.Subscribe(mTrackWindow.Quantization.Set);
         mDocument.StatusChanged += () => { mUndoMenuItem.IsEnabled = mDocument.Undoable(); mRedoMenuItem.IsEnabled = mDocument.Redoable(); };
+        ActionRegistry.ProjectEditBlocked = () => mDocument.Pushable() ? null : InOperationReason;
         // 「存回原位」只在崩溃恢复态可见。ProjectNameChanged 覆盖了所有会改变这个状态的时机
         //（SetRecovered 令其可见、SetSavePath / SetProject 令其消失）。
         mDocument.ProjectNameChanged.Subscribe(() =>
@@ -623,13 +624,15 @@ internal class Editor : DockPanel, PianoWindow.IDependency, TrackWindow.IDepende
             piano(mPianoWindow);
     }
 
+    const string InOperationReason = "the editor is in the middle of an operation, so it is not taking commands right now";
+
     // 上一个 part 还够不够得着（工程可能已经换掉、那个 part 可能被删了），以及此刻收不收命令。
     string? ReopenLastPartUnavailable()
     {
         if (mLastPart == null)
             return "no other part has been opened in this session, so there is no previous one to go back to";
         if (!mDocument.Pushable())
-            return "the editor is in the middle of an operation, so it is not taking commands right now";
+            return InOperationReason;
         var track = mLastPart.Track;
         return track.Parts.Contains(mLastPart) && track.Project.Tracks.Contains(track)
             ? null

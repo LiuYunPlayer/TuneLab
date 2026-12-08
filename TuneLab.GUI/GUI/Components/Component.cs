@@ -180,6 +180,9 @@ internal class Component : Control
                     Position = p.Position,
                     MouseButtonType = p.Properties.PointerUpdateKind.ToMouseButtonType(),
                 };
+                // 多键按着时先松开的键走这里（不经 OnPointerReleased）：同样吞掉已补发过的那次抬起（见 FinishPressedButtons）。
+                if (mFinishedButtons.Remove(up.MouseButtonType))
+                    break;
                 CallMouseUp(up, e.GetPosition(null));
                 if (up.Handled)
                     e.Handled = true;
@@ -212,6 +215,8 @@ internal class Component : Control
             Position = p.Position,
             MouseButtonType = p.Properties.PointerUpdateKind.ToMouseButtonType(),
         };
+        if (mFinishedButtons.Remove(args.MouseButtonType))
+            return;   // 这次按下已由 FinishPressedButtons 补发过抬起：真抬起不再送一次
         CallMouseUp(args, e.GetPosition(null));
         if (args.Handled)
             e.Handled = true;
@@ -261,6 +266,21 @@ internal class Component : Control
         Dispatcher.UIThread.Post(ReleasePressedButtons);
     }
 
+    // 立刻为按着的键补发抬起（同捕获丢失），让进行中的拖动照常收尾。供拖动途中数据被换掉的场合（如编辑的 part 被换掉）
+    // 在换掉之前把这次操作收在旧数据上。
+    // 捕获还在：随后真正的抬起照样会来——记下替哪些键补发过，那次抬起直接吞掉（见 OnPointerReleased），否则它会被当成
+    // 另一次抬起送进 OnMouseUp（如按旧的按下位置判成点击、清掉新的选区）。
+    // 只增不清：之前补发过、真抬起还没到的键照样记着（连续两次补发时，第一次的那个键可能仍按着）。
+    protected internal void FinishPressedButtons()
+    {
+        if (mIsPrimaryButtonPressed) mFinishedButtons.Add(MouseButtonType.PrimaryButton);
+        if (mIsMiddleButtonPressed) mFinishedButtons.Add(MouseButtonType.MiddleButton);
+        if (mIsSecondaryButtonPressed) mFinishedButtons.Add(MouseButtonType.SecondaryButton);
+        ReleasePressedButtons();
+    }
+
+    readonly HashSet<MouseButtonType> mFinishedButtons = new();   // 已补发过抬起、等着吞掉真抬起的键
+
     void ReleasePressedButtons()
     {
         if (mIsPrimaryButtonPressed) CallMouseUp(SynthesizedUp(MouseButtonType.PrimaryButton), default, synthesized: true);
@@ -286,12 +306,15 @@ internal class Component : Control
         switch (e.MouseButtonType)
         {
             case MouseButtonType.PrimaryButton:
+                mFinishedButtons.Remove(MouseButtonType.PrimaryButton);   // 新的一次按下：上一次没等到的真抬起不再吞
                 mIsPrimaryButtonPressed = true;
                 break;
             case MouseButtonType.MiddleButton:
+                mFinishedButtons.Remove(MouseButtonType.MiddleButton);
                 mIsMiddleButtonPressed = true;
                 break;
             case MouseButtonType.SecondaryButton:
+                mFinishedButtons.Remove(MouseButtonType.SecondaryButton);
                 mIsSecondaryButtonPressed = true;
                 break;
         }

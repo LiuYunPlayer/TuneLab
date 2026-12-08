@@ -659,6 +659,7 @@ internal partial class TrackScrollView : View
             return;
 
         mInputNamePart = part;
+        mNameInputOperation = part.BeginOperation();   // 输入框开着 = 正在改它（见 IDataObject.BeginOperation）
         mInputNameTrackIndex = trackIndex;
         mNameInput.Display(part.Name.Value);
         mNameInput.IsVisible = true;
@@ -676,6 +677,9 @@ internal partial class TrackScrollView : View
 
     void OnNameInputComplete()
     {
+        var operation = mNameInputOperation;   // 提交之后结束
+        mNameInputOperation = null;
+        using var endOperation = operation;
         if (mInputNamePart == null)
             return;
 
@@ -703,6 +707,7 @@ internal partial class TrackScrollView : View
     }
 
     IPart? mInputNamePart = null;
+    IDisposable? mNameInputOperation;   // 就地输入框开着期间的操作登记
     int mInputNameTrackIndex;
 
     const int NameInputFontSize = 12;

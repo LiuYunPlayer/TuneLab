@@ -562,7 +562,7 @@ internal partial class AutomationRenderer
     class Operation(AutomationRenderer automationRenderer)
     {
         public AutomationRenderer AutomationRenderer => automationRenderer;
-        public State State { get => AutomationRenderer.mState; set => AutomationRenderer.mState = value; }
+        public State State { get => AutomationRenderer.mState; set => AutomationRenderer.SetState(value); }
     }
 
     // 固定笔刷在参数区：按 x 累积作用范围，把活动轨的配对回显按真实数值刷进该轨（笔刷式固定，见 SynthesisLock）。
@@ -1669,6 +1669,37 @@ internal partial class AutomationRenderer
     }
 
     State mState = State.None;
+    IDisposable? mOperationToken;
+
+    // 同钢琴窗音符区：操作途中 part 被换掉 / 关掉，在换掉之前把这次操作收在旧 part 上。
+    void AbortOperation()
+    {
+        if (mState == State.None)
+            return;
+        // 按捕获丢失处理：立刻补发抬起，各操作照常收尾（提交、清掉自己的状态）——此刻 Part 还是旧的，收尾落在旧 part 上。
+        // 只撤命令不走抬起的话，各操作自己记的状态（画到一半的笔画……）会带进下一次手势。
+        FinishPressedButtons();
+        if (mState == State.None)
+            return;
+        // 兜底：没有按着的键却还在操作（不该发生）——撤掉未提交改动、回到空闲。
+        Part?.Discard();
+        SetState(State.None);
+    }
+
+    // 同钢琴窗音符区：状态机离开 None 即登记一次进行中的操作，回到 None 时结束（见 IDataObject.BeginOperation）。
+    void SetState(State value)
+    {
+        mState = value;
+        if (value == State.None)
+        {
+            mOperationToken?.Dispose();
+            mOperationToken = null;
+        }
+        else
+        {
+            mOperationToken ??= Part?.BeginOperation();
+        }
+    }
 
     // 主键按下点 + 点击判定阈值：抬起时位移 ≤ 阈值即视为"点击(未拖)"，用于清空范围选区。镜像音符区 PianoScrollViewOperation。
     Avalonia.Point mPrimaryDownPos;

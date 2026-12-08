@@ -101,7 +101,7 @@ internal partial class TimelineView
                                     });
                                     menu.Items.Add(menuItem);
                                 }
-                                this.OpenContextMenu(menu);
+                                this.OpenContextMenu(menu, Timeline?.TempoManager.Project);
                             }
                             else if (item is TimeSignatureItem timeSignatureItem)
                             {
@@ -122,7 +122,7 @@ internal partial class TimelineView
                                     });
                                     menu.Items.Add(menuItem);
                                 }
-                                this.OpenContextMenu(menu);
+                                this.OpenContextMenu(menu, Timeline?.TempoManager.Project);
                             }
                             else
                             {
@@ -148,7 +148,7 @@ internal partial class TimelineView
                                     });
                                     menu.Items.Add(menuItem);
                                 }
-                                this.OpenContextMenu(menu);
+                                this.OpenContextMenu(menu, Timeline?.TempoManager.Project);
                             }
                         }
                         break;
@@ -255,7 +255,7 @@ internal partial class TimelineView
     class Operation(TimelineView timelineView)
     {
         public TimelineView TimelineView => timelineView;
-        public State State { get => TimelineView.mState; set => TimelineView.mState = value; }
+        public State State { get => TimelineView.mState; set => TimelineView.SetState(value); }
     }
 
     class MiddleDragOperation(TimelineView timelineView) : Operation(timelineView)
@@ -481,4 +481,21 @@ internal partial class TimelineView
     }
 
     State mState = State.None;
+    IDisposable? mOperationToken;
+
+    // 拖速度 / 拍号时在工程撤销根上登记一次进行中的操作，回到 None 时结束（见 IDataObject.BeginOperation）。
+    // 拖播放头（Seeking）不碰工程数据，不算。
+    void SetState(State value)
+    {
+        mState = value;
+        if (value is State.None or State.Seeking)
+        {
+            mOperationToken?.Dispose();
+            mOperationToken = null;
+        }
+        else
+        {
+            mOperationToken ??= Timeline?.TempoManager.Project.BeginOperation();
+        }
+    }
 }

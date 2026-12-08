@@ -47,14 +47,19 @@ public class MultipleDataProperty<T> : IDataProperty<T>, IRawValueProperty where
     }
 
     // 扇出前先查整值能否入存储（Multiple 拒绝，见 PropertySlot.EnsureStorable）：写到一半才抛会让成员停在合并通知里。
-    public void Set(T value) { PropertySlot.EnsureStorable(mToRawValue(value)); FanOut(p => p.Set(value)); }
-    public void SetInfo(T value) { PropertySlot.EnsureStorable(mToRawValue(value)); FanOut(p => p.SetInfo(value)); }
+    public void Set(T value) { PropertySlot.EnsureStorable(mToRawValue(value)); FanOut(value, p => p.Set(value)); }
+    public void SetInfo(T value) { PropertySlot.EnsureStorable(mToRawValue(value)); FanOut(value, p => p.SetInfo(value)); }
 
-    void FanOut(Action<IDataProperty<T>> action)
+    // 只扇出到值确实不同的成员：都已是这个值就什么都不压——否则每个成员也会留下一对空的 merge 括号，
+    // 编辑"改回原值"时看起来像改过（撤销栈多一个空步骤）。值相同的成员 Set 本来也什么都不改。
+    void FanOut(T value, Action<IDataProperty<T>> action)
     {
-        foreach (var p in mProperties) p.BeginMergeNotify();
-        foreach (var p in mProperties) action(p);
-        foreach (var p in mProperties) p.EndMergeNotify();
+        var targets = mProperties.Where(p => !EqualityComparer<T>.Default.Equals(p.GetInfo(), value)).ToList();
+        if (targets.Count == 0)
+            return;
+        foreach (var p in targets) p.BeginMergeNotify();
+        foreach (var p in targets) action(p);
+        foreach (var p in targets) p.EndMergeNotify();
     }
 
     public IModifiedEvent Modified => mModified;
@@ -72,6 +77,8 @@ public class MultipleDataProperty<T> : IDataProperty<T>, IRawValueProperty where
     public void BeginMergeNotify() { foreach (var p in mProperties) p.BeginMergeNotify(); }
     public void EndMergeNotify() { foreach (var p in mProperties) p.EndMergeNotify(); }
     public bool Pushable() => mRoot?.Pushable() ?? true;
+    public IDisposable BeginOperation() => mRoot?.BeginOperation() ?? NoOperation.Instance;
+    public bool HasUncommittedCommands() => mRoot?.HasUncommittedCommands() ?? false;
     public bool Commit() => mRoot?.Commit() ?? false;
     public bool Discard() => mRoot?.Discard() ?? false;
     public bool DiscardTo(Head head) => mRoot?.DiscardTo(head) ?? false;

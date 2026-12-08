@@ -26,6 +26,9 @@ internal class Container : ContainerBase
 
     public new Controls Children => mLayoutPanel.Children;
 
+    // 立刻为主组件按着的键补发抬起（同捕获丢失，见 Component.FinishPressedButtons）：拖动途中数据被换掉时，先把这次操作收在旧数据上。
+    protected void FinishPressedButtons() => mMainComponent.FinishPressedButtons();
+
     public Container()
     {
         mMainComponent = new(this);

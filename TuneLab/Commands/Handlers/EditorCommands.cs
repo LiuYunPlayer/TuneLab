@@ -149,6 +149,11 @@ internal sealed class EditorRevealCommand : ICommand
         bool opened = false;
         if (open && part != null && !ReferenceEquals(view.EditingPart, part))
         {
+            // 用户操作进行中（拖动、键入……）不切 part：那次操作的未提交改动与 merge 括号都挂在当前 part 上，
+            // 切走会让它们收不了尾。
+            if (!project.Pushable())
+                return CommandResult.Fail("busy",
+                    "the editor is in the middle of an operation (the user is dragging or typing), so it cannot switch parts right now. Try again in a moment.");
             view.OpenPart(part);
             opened = true;
         }

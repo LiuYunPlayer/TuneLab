@@ -218,7 +218,11 @@ internal sealed class PresetApplyCommand : ICommand
         if (!proceed)
             return CommandResult.Ok(new JsonObject { ["outcome"] = "refused", ["note"] = message });
 
-        var applied = await ctx.OnMainThread(() => PartPresets.Apply([part], preset));
+        // 用户操作进行中不落地：应用预设会直接提交，会把那次操作的未提交改动一起打进自己的撤销步骤。
+        var result = await ctx.OnMainThread(() => part.Pushable() ? PartPresets.Apply([part], preset) : (PartPresets.Applied?)null);
+        if (result is not { } applied)
+            return CommandResult.Fail("busy",
+                "the editor is in the middle of an operation (the user is dragging or typing), so the preset was not applied. Try again in a moment.");
 
         return CommandResult.Ok(new JsonObject
         {

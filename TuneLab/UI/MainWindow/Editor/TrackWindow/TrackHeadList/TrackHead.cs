@@ -261,6 +261,7 @@ internal class TrackHead : DockPanel
         // 用户脚本工具（context=track，整轨对象）：此菜单只建一次，故每次打开按当前脚本库重建工具区。
         // 右键已在 OnPointerPressed 选中本轨，故工具目标 = tl.selectedTracks()。
         menu.Opening += (_, _) => ScriptToolMenu.RefreshContextTools(menu, Scripting.ScriptToolContext.Track, this);
+        menu.HoldOperationWhileOpen(() => Track?.Project);   // 菜单项捕获了本轨：开着期间别处的写入方让路
         ContextMenu = menu;
         Background = Brushes.Transparent;
 

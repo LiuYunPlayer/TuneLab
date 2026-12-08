@@ -423,6 +423,8 @@ internal partial class AutomationRenderer
         public void BeginMergeNotify() => store.BeginMergeNotify();
         public void EndMergeNotify() => store.EndMergeNotify();
         public bool Pushable() => store.Pushable();
+        public IDisposable BeginOperation() => store.BeginOperation();
+        public bool HasUncommittedCommands() => store.HasUncommittedCommands();
         public bool Commit() => store.Commit();
         public bool Discard() => store.Discard();
         public bool DiscardTo(Head head) => store.DiscardTo(head);
@@ -472,6 +474,8 @@ internal partial class AutomationRenderer
         public void BeginMergeNotify() => note.BeginMergeNotify();
         public void EndMergeNotify() => note.EndMergeNotify();
         public bool Pushable() => note.Pushable();
+        public IDisposable BeginOperation() => note.BeginOperation();
+        public bool HasUncommittedCommands() => note.HasUncommittedCommands();
         public bool Commit() => note.Commit();
         public bool Discard() => note.Discard();
         public bool DiscardTo(Head head) => note.DiscardTo(head);

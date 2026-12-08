@@ -460,6 +460,65 @@ internal static class Extensions
         menu.Open(control);
     }
 
+    // 菜单项捕获了工程里的对象（要操作的音符、位置、序号……）时用这个重载：菜单开着期间登记一次进行中的操作（见 HoldOperationWhileOpen）。
+    public static void OpenContextMenu(this Control control, ContextMenu menu, TuneLab.Foundation.IDataObject? operating)
+    {
+        if (menu.ItemCount == 0)
+            return;   // 不会打开
+        if (menu.IsOpen)
+            menu.Close();   // 重开同一个实例：先关掉、结束上一次的登记，免得它的 Closed 连同这次的登记一起结束
+        // 先登记再打开：打开时会先关掉开着的那个菜单，先登记才不会在两者之间短暂解锁。
+        if (operating?.BeginOperation() is { } operation)
+            EndOperationOnActivateOrClose(menu, operation);
+        control.OpenContextMenu(menu);
+    }
+
+    // 菜单开着期间在 operating() 所在的撤销根上登记一次进行中的操作（见 IDataObject.BeginOperation）：菜单项捕获了工程里的对象，
+    // 别处的写入方（agent、脚本、命令面）据此让路，不在菜单开着时把这些对象改掉。属性挂载的菜单（Control.ContextMenu）也用它。
+    // 菜单项被激活（左键抬起、回车）时就结束登记，不等菜单关闭：菜单项执行时菜单还开着，登记还在就会挡住用户自己从菜单里
+    // 发起的写入（如脚本工具）。隧道阶段先于菜单自己的点击处理；子菜单弹层里的事件也沿父链经过本菜单。
+    // 在子菜单的标题上抬起也会提前结束——只是让路的时间短了一点，不影响正确性。
+    public static void HoldOperationWhileOpen(this ContextMenu menu, Func<TuneLab.Foundation.IDataObject?> operating)
+    {
+        menu.Opened += (_, _) =>
+        {
+            if (operating()?.BeginOperation() is { } operation)
+                EndOperationOnActivateOrClose(menu, operation);
+        };
+    }
+
+    // 这一次打开的登记在菜单项被激活或菜单关闭时结束（先到者为准；句柄幂等）。只对这一次有效：结束后即解除订阅。
+    static void EndOperationOnActivateOrClose(ContextMenu menu, IDisposable operation)
+    {
+        EventHandler<Avalonia.Interactivity.RoutedEventArgs>? closed = null;
+        EventHandler<PointerReleasedEventArgs>? released = null;
+        EventHandler<KeyEventArgs>? keyDown = null;
+        void End()
+        {
+            operation.Dispose();
+            menu.Closed -= closed;
+            menu.RemoveHandler(InputElement.PointerReleasedEvent, released!);
+            menu.RemoveHandler(InputElement.KeyDownEvent, keyDown!);
+        }
+        closed = (_, _) => End();
+        // 只有落在一个没有子菜单的菜单项上才算激活了命令：带子菜单的项只是展开子菜单，分隔线、菜单边框上的点击什么都不执行。
+        static bool ActivatesCommand(object? source)
+            => (source as Avalonia.Visual)?.FindAncestorOfType<MenuItem>(includeSelf: true) is { ItemCount: 0 };
+        released = (_, e) =>
+        {
+            if (e.InitialPressMouseButton == MouseButton.Left && ActivatesCommand(e.Source))
+                End();
+        };
+        keyDown = (_, e) =>
+        {
+            if (e.Key == Key.Enter && ActivatesCommand(e.Source))   // 菜单里只有 Enter 执行菜单项，Space 不执行
+                End();
+        };
+        menu.Closed += closed;
+        menu.AddHandler(InputElement.PointerReleasedEvent, released, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        menu.AddHandler(InputElement.KeyDownEvent, keyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+    }
+
     public static Color Lerp(this Color c1, Color c2, double ratio)
     {
         return new Color(

@@ -361,6 +361,9 @@ internal abstract class ArrayControllerBase : StackPanel, IElementRowHost
             return false;   // 全选了：无处可挪
 
         mDrag = new RowDrag(rows, dragged);
+        // 拖动期间只动画面、松手才按开拖时的位置重排：登记一次进行中的操作（见 IDataObject.BeginOperation），
+        // 别处的写入方不在这期间增删元素。
+        mDragOperation = mArray.BeginOperation();
         foreach (var i in dragged)
             rows[i].Root.ZIndex = 1;   // 浮在让位的兄弟之上
         AnimationManager.SharedManager.StartAnimation(mDragAnimation);
@@ -371,6 +374,9 @@ internal abstract class ArrayControllerBase : StackPanel, IElementRowHost
 
     void IElementRowHost.EndRowDrag()
     {
+        var operation = mDragOperation;   // 提交之后结束（取消走 StopRowDrag）
+        mDragOperation = null;
+        using var endOperation = operation;
         if (mDrag is not { } drag)
             return;
         StopRowDrag();
@@ -410,6 +416,8 @@ internal abstract class ArrayControllerBase : StackPanel, IElementRowHost
 
     void StopRowDrag()
     {
+        mDragOperation?.Dispose();
+        mDragOperation = null;
         if (mDrag is not { } drag)
             return;
         mDrag = null;
@@ -542,6 +550,7 @@ internal abstract class ArrayControllerBase : StackPanel, IElementRowHost
     }
 
     RowDrag? mDrag;
+    IDisposable? mDragOperation;   // 行拖动期间的操作登记
 
     readonly RowDragAnimation mDragAnimation;
     protected IDataPropertyArray? mArray;
@@ -1278,6 +1287,8 @@ abstract class ForwardingDataObject(IDataObject inner) : IDataObject
     public void BeginMergeNotify() => inner.BeginMergeNotify();
     public void EndMergeNotify() => inner.EndMergeNotify();
     public bool Pushable() => inner.Pushable();
+    public IDisposable BeginOperation() => inner.BeginOperation();
+    public bool HasUncommittedCommands() => inner.HasUncommittedCommands();
     public bool Commit() => inner.Commit();
     public bool Discard() => inner.Discard();
     public bool DiscardTo(Head head) => inner.DiscardTo(head);

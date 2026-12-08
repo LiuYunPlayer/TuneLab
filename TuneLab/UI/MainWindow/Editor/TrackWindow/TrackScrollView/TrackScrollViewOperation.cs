@@ -194,7 +194,7 @@ internal partial class TrackScrollView
                                 ScriptToolMenu.AppendContextTools(regionMenu.Items, Scripting.ScriptToolContext.TrackSelection, this);
 
                                 if (regionMenu.Items.Count > 0)
-                                    this.OpenContextMenu(regionMenu);
+                                    this.OpenContextMenu(regionMenu, Project);
                                 return;
                             }
 
@@ -501,7 +501,7 @@ internal partial class TrackScrollView
                                 }
                             }
 
-                            this.OpenContextMenu(menu);
+                            this.OpenContextMenu(menu, Project);
                         }
                         break;
                     default:
@@ -797,7 +797,7 @@ internal partial class TrackScrollView
     class Operation(TrackScrollView trackScrollView)
     {
         public TrackScrollView TrackScrollView => trackScrollView;
-        public State State { get => TrackScrollView.mState; set => TrackScrollView.mState = value; }
+        public State State { get => TrackScrollView.mState; set => TrackScrollView.SetState(value); }
     }
 
     class MiddleDragOperation(TrackScrollView trackScrollView) : Operation(trackScrollView)
@@ -1376,4 +1376,21 @@ internal partial class TrackScrollView
     }
 
     State mState = State.None;
+    IDisposable? mOperationToken;
+
+    // 状态机离开 None 即在工程撤销根上登记一次进行中的操作，回到 None 时结束（见 IDataObject.BeginOperation）：
+    // 按下即开始——拉伸 part 首尾、只拖音频 part 时起手不压命令，不能靠未提交命令来表达"操作中"。
+    void SetState(State value)
+    {
+        mState = value;
+        if (value == State.None)
+        {
+            mOperationToken?.Dispose();
+            mOperationToken = null;
+        }
+        else
+        {
+            mOperationToken ??= Project?.BeginOperation();
+        }
+    }
 }

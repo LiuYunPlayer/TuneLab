@@ -25,9 +25,18 @@ public interface IDataObject : IReadOnlyNotifiable
     // 显式合并边界（跨方法 begin/end 用）；同一段内成对调用，常态优先用 MergeNotify() 作用域。
     void BeginMergeNotify();
     void EndMergeNotify();
-    // 文档当前是否处于"无未提交命令"的可申请提交态：为真才可安全发起一段新的提交。
-    // 委托到撤销根（DataDocument），用于在另一处 UI 操作中途时拒绝发起脚本/批量提交，避免吞掉它的未提交改动。
+    // 文档当前能否安全发起一段新的提交：没有未提交命令，且没有进行中的操作（见 BeginOperation）。
+    // 委托到撤销根（DataDocument），用于在另一处 UI 操作中途时拒绝发起脚本/批量提交，避免吞掉它的未提交改动、
+    // 或改掉它已捕获的对象。
     bool Pushable();
+    // 开始一段进行中的操作（用户正在改东西：拖动、键入、菜单开着……），返回的句柄 Dispose 即结束（幂等）。
+    // 委托到撤销根计数、可嵌套，全部结束才算没有操作；期间 Pushable / Undoable / Redoable 为 false。
+    // 与是否已经压了命令无关：按下鼠标还没移动、菜单刚打开时数据还没动，但操作已经开始。
+    // 句柄记住登记时的撤销根，对象中途换挂载也结束在原处；不在任何撤销根下时返回空句柄。
+    IDisposable BeginOperation();
+    // 撤销根里有没有未提交的命令（委托到撤销根）。自己正处于一次操作里、又要确认没有别人的在途改动时用
+    //（Pushable 会因自己的操作恒为 false）：如插件画布在 await 之后提交，期间用户可能已在别处开始了另一次操作。
+    bool HasUncommittedCommands();
     bool Commit();
     bool Discard();
     bool DiscardTo(Head head);
@@ -47,6 +56,8 @@ public interface IDataObject : IReadOnlyNotifiable
         public void BeginMergeNotify() => dataObject.BeginMergeNotify();
         public void EndMergeNotify() => dataObject.EndMergeNotify();
         public bool Pushable() => dataObject.Pushable();
+        public IDisposable BeginOperation() => dataObject.BeginOperation();
+        public bool HasUncommittedCommands() => dataObject.HasUncommittedCommands();
         public bool Commit() => dataObject.Commit();
         public bool Discard() => dataObject.Discard();
         public bool DiscardTo(Head head) => dataObject.DiscardTo(head);

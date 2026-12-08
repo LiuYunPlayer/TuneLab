@@ -134,7 +134,7 @@ internal partial class PianoScrollView
         if (insideRegion)
             ScriptToolMenu.AppendContextTools(menu.Items, Scripting.ScriptToolContext.PianoSelection, this);
 
-        this.OpenContextMenu(menu);
+        this.OpenContextMenu(menu, Part);
     }
 
     // "X Only" 二级菜单：单类型（Notes/Pitch/Vibratos/Automations）→ action(该类)。供 Copy/Cut/Delete Only 复用。
@@ -291,7 +291,7 @@ internal partial class PianoScrollView
                                                 });
                                                 menu.Items.Add(menuItem);
                                             }
-                                            this.OpenContextMenu(menu);
+                                            this.OpenContextMenu(menu, Part);
                                         }
                                     }
                                     else
@@ -528,7 +528,7 @@ internal partial class PianoScrollView
                                         ScriptToolMenu.AppendContextTools(menu.Items, Scripting.ScriptToolContext.PartContent, this);   // 钢琴空白 → partContent 工具（目标=当前 part）
                                     }
 
-                                    this.OpenContextMenu(menu);
+                                    this.OpenContextMenu(menu, Part);
                                 }
                                 break;
                             default:
@@ -721,7 +721,7 @@ internal partial class PianoScrollView
                                         }
                                     }
 
-                                    this.OpenContextMenu(menu);
+                                    this.OpenContextMenu(menu, Part);
                                 }
                                 break;
                             default:
@@ -1426,7 +1426,7 @@ internal partial class PianoScrollView
     class Operation(PianoScrollView pianoScrollView)
     {
         public PianoScrollView PianoScrollView => pianoScrollView;
-        public State State { get => PianoScrollView.mState; set => PianoScrollView.mState = value; }
+        public State State { get => PianoScrollView.mState; set => PianoScrollView.SetState(value); }
     }
 
     class MiddleDragOperation(PianoScrollView pianoScrollView) : Operation(pianoScrollView)
@@ -3194,4 +3194,37 @@ internal partial class PianoScrollView
     }
 
     State mState = State.None;
+    IDisposable? mOperationToken;
+
+    // 状态机离开 None 即在所在 part 的撤销根上登记一次进行中的操作，回到 None 时结束（见 IDataObject.BeginOperation）：
+    // 按下即开始，不等第一次移动、也不依赖起手是否压了命令。状态在操作之间直接切换（如新建音符后接拉伸）时沿用同一个登记。
+    // 操作途中正在编辑的 part 被换掉 / 关掉（part 被删……）：在换掉之前把这次操作收在旧 part 上。否则各操作的抬起会因 Part
+    // 已换掉而提前返回，旧 part 上的未提交命令与括号就此泄漏、工程再也提交不了；之后到来的真抬起按"没在操作"忽略。
+    void AbortOperation()
+    {
+        if (mState == State.None)
+            return;
+        // 按捕获丢失处理：立刻补发抬起，各操作照常收尾（提交、清掉自己的状态）——此刻 Part 还是旧的，收尾落在旧 part 上。
+        // 只撤命令不走抬起的话，各操作自己记的状态（要移动的音符、画到一半的笔画……）会带进下一次手势。
+        FinishPressedButtons();
+        if (mState == State.None)
+            return;
+        // 兜底：没有按着的键却还在操作（不该发生）——撤掉未提交改动、回到空闲。
+        Part?.Discard();
+        SetState(State.None);
+    }
+
+    void SetState(State value)
+    {
+        mState = value;
+        if (value == State.None)
+        {
+            mOperationToken?.Dispose();
+            mOperationToken = null;
+        }
+        else
+        {
+            mOperationToken ??= Part?.BeginOperation();
+        }
+    }
 }

@@ -126,11 +126,15 @@ internal partial class AutomationRenderer : View
             Foreground = Style.LIGHT_WHITE.ToBrush(),
         };
         mAnchorValueInput.EndInput.Subscribe(OnAnchorValueInputEndInput, s);
+        // 数值框随锚点选中常驻、获得焦点不等于在改：用户真的键入了才登记一次进行中的操作（见 IDataObject.BeginOperation），
+        // 提交 / 放弃后结束。
+        mAnchorValueInput.TextChanged.Subscribe(() => mAnchorValueOperation ??= Part?.BeginOperation(), s);
         mAnchorValueInput.GotFocus += OnAnchorValueInputGotFocus;
         mAnchorValueInput.KeyDown += OnAnchorValueInputKeyDown;
         mAnchorValueInput.PointerPressed += OnAnchorValueInputPointerPressed;
         Children.Add(mAnchorValueInput);
 
+        mDependency.PartHolder.WillModify.Subscribe(AbortOperation, s);   // 换 part 之前：放弃在途操作（见 AbortOperation）
         mDependency.PartHolder.Modified.Subscribe(ClearCanvases, s);   // 画布实例跟 part 走（各 note 的声明、数据都换了）
         mDependency.PartHolder.Modified.Subscribe(InvalidateVisual, s);
         mDependency.PartHolder.When(p => p.Automations.Modified).Subscribe(InvalidateVisual, s);
@@ -942,6 +946,10 @@ internal partial class AutomationRenderer : View
 
     void OnAnchorValueInputEndInput()
     {
+        var operation = mAnchorValueOperation;   // 提交之后结束
+        mAnchorValueOperation = null;
+        using var endOperation = operation;
+
         if (mIgnoreAnchorValueInputEndInput)
         {
             mIgnoreAnchorValueInputEndInput = false;
@@ -1062,6 +1070,7 @@ internal partial class AutomationRenderer : View
     readonly IDependency mDependency;
     readonly DisposableManager s = new();
     readonly TextInput mAnchorValueInput;
+    IDisposable? mAnchorValueOperation;   // 数值框键入后到提交前的操作登记
     bool mIgnoreAnchorValueInputEndInput = false;
 
     const double AnchorValueInputWidth = 64;

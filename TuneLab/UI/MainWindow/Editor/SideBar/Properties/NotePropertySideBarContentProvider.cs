@@ -370,7 +370,7 @@ internal class NotePropertySideBarContentProvider : ISideBarContentProvider
                 {
                     // 含合成音素：每成员一个 buffer（共享一个 throwaway DataDocument 拿 Head）；pinned 成员 seed 真值、合成成员留空
                     // → MultipleDataPropertyObject 三态（缺位=默认，参考 ListConfig）。松手提交时各 note 钉死（取不到就创建）+ buffer 写回。
-                    var doc = new DataDocument();
+                    var doc = mPart != null ? new PhonemeBufferDocument(mPart) : new DataDocument();
                     var bufs = new List<IDataPropertyObject>(propMembers.Count);
                     var apply = new List<(INote Note, int Index, DataPropertyObject Buffer)>(propMembers.Count);
                     foreach (var m in propMembers)
@@ -409,7 +409,9 @@ internal class NotePropertySideBarContentProvider : ISideBarContentProvider
             panel.Children.Add(strip);
             if (controller != null)
                 panel.Children.Add(controller);
-            panel.ContextMenu = BuildSlotContextMenu(members);   // 右键 拆分 / 删除（整个音素面板均可触发，同对齐位扇出）
+            var slotMenu = BuildSlotContextMenu(members);   // 右键 拆分 / 删除（整个音素面板均可触发，同对齐位扇出）
+            slotMenu.HoldOperationWhileOpen(() => mPart);   // 菜单项捕获了这些音素：开着期间别处的写入方让路
+            panel.ContextMenu = slotMenu;
             mPhonemeRowsPanel.Children.Add(panel);
             // 行单元之间的整宽分界线：由行容器统一拥有，控制器内部分隔已关。
             mPhonemeRowsPanel.Children.Add(new Border() { Height = 1, Background = Style.BACK.ToBrush() });
@@ -684,10 +686,24 @@ internal class NotePropertySideBarContentProvider : ISideBarContentProvider
         mPart.Commit();
     }
 
+    // 含合成音素时编辑缓冲所挂的撤销根：缓冲的撤销与工程无关，但编辑全程数据都在缓冲里、工程撤销根看不到，
+    // 所以"进行中的操作"转登记到工程上（见 IDataObject.BeginOperation），别处的写入方才知道用户正在改这些音素。
+    sealed class PhonemeBufferDocument(IDataObject project) : DataDocument
+    {
+        public override IDisposable BeginOperation() => project.BeginOperation();
+    }
+
     void PinAndApply(IReadOnlyList<(INote Note, int Index, DataPropertyObject Buffer)> members)
     {
         if (mPart == null)
             return;
+        // 编辑缓冲在独立文档上，工程撤销根此刻本该没有未提交命令；有就是别处另一次操作在途，提交会把它一起打进
+        // 本次撤销步骤——不写（面板随后按工程里的值刷新，缓冲里的改动作废）。
+        if (mPart.HasUncommittedCommands())
+        {
+            Log.Error("Phoneme property edit was not applied: another edit was in progress elsewhere.");
+            return;
+        }
         foreach (var (note, idx, buf) in members)
         {
             note.LockPhonemes();
