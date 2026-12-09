@@ -430,6 +430,13 @@ internal class ParameterTabBar : Panel
                 button.ShowInBackgroundAsked += () => ShowInBackgroundAsked?.Invoke(captured);
                 mCacheParameterButtons.Add(key, button);
             }
+            else
+            {
+                // 缓存按 AutomationKey（来源 + 键名）复用：换声源 / 换工程后同名键可能属于另一个插件，
+                // 名字与色都得就地对齐，否则标签栏留着上一个插件的显示名（标题栏读的是活声明，两处就对不上）。
+                button.Color = ColorUtils.ParseOrFallback(color);
+                button.Text = name.DisplayText ?? name.Id;
+            }
             mAutomationButtons.Add(key, button);
             mAutomationLayout.Children.Add(button);
         }
