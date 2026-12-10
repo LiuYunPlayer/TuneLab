@@ -577,7 +577,8 @@ internal class MidiPart : Part, IMidiPart
             sb.Append(kvp.Key.Id).Append('|').Append(kvp.Key.DisplayText).Append('|')
               .Append(e.DefaultValue).Append('|').Append(e.MinValue).Append('|')
               .Append(e.MaxValue).Append('|').Append(e.Color).Append('|')
-              .Append(e.Kind).Append('|').Append(e.Resolved).Append('|').Append(e.ShownByDefault).Append(';');
+              .Append(e.Kind).Append('|').Append(e.Resolved).Append('|').Append(e.ShownByDefault).Append('|')
+              .Append(e.MinLabel).Append('|').Append(e.MaxLabel).Append(';');
         }
         sb.Append('}');
     }
@@ -598,7 +599,9 @@ internal class MidiPart : Part, IMidiPart
             var c = kvp.Value;
             sb.Append(kvp.Key.Id).Append('|').Append(kvp.Key.DisplayText).Append('|')
               .Append(c.DefaultValue).Append('|').Append(c.MinValue).Append('|')
-              .Append(c.MaxValue).Append('|').Append(c.Color).Append(';');
+              .Append(c.MaxValue).Append('|').Append(c.Color).Append('|')
+              // 两端标签也可能随 part 值变（插件按 part 当前值写描述文本），侧栏默认值滑条是构建时取的，要靠这里通知重建。
+              .Append(c.MinLabel).Append('|').Append(c.MaxLabel).Append(';');
         }
         sb.Append('}');
     }
