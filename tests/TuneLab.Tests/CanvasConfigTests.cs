@@ -26,6 +26,7 @@ public class CanvasConfigTests
         public Rect VisibleBounds => default;
         public bool IsBackground => false;
         public void Invalidate() { }
+        public CanvasCursor Cursor { get; set; } = CanvasCursor.Default;
         public void BeginEdit() => Begins++;
         public void EndEdit() => Ends++;
         public bool CommitValue(PropertyValue value) => true;

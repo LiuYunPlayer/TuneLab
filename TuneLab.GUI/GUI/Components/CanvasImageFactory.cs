@@ -71,6 +71,13 @@ internal sealed class CanvasImageFactory : ICanvasImageFactory
             }
         }
 
+        // 指针用：按给定像素尺寸另出一张位图（调用方用完 Dispose），不动绘制用的缓存。已 Dispose 返回 null。
+        public Bitmap? CreateBitmap(PixelSize size)
+        {
+            lock (mLock)
+                return mDisposed ? null : RenderAt(size);
+        }
+
         public void Dispose()
         {
             lock (mLock)
@@ -83,6 +90,7 @@ internal sealed class CanvasImageFactory : ICanvasImageFactory
         }
 
         protected abstract Bitmap? GetBitmap(Size size, double scaling);
+        protected abstract Bitmap RenderAt(PixelSize size);
         protected abstract void Release();
 
         // SKBitmap → Avalonia 位图（拷贝像素；之后 SKBitmap 可以释放）。
@@ -124,6 +132,8 @@ internal sealed class CanvasImageFactory : ICanvasImageFactory
             }
             return mBitmap;
         }
+
+        protected override Bitmap RenderAt(PixelSize size) => GetBitmap(default, 1)!.CreateScaledBitmap(size, BitmapInterpolationMode.HighQuality);
 
         protected override void Release()
         {
@@ -182,17 +192,22 @@ internal sealed class CanvasImageFactory : ICanvasImageFactory
             if (mBitmap != null && mBitmap.PixelSize == new PixelSize(width, height))
                 return mBitmap;
 
-            using var raster = new SKBitmap(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
+            mBitmap?.Dispose();
+            mBitmap = RenderAt(new PixelSize(width, height));
+            return mBitmap;
+        }
+
+        protected override Bitmap RenderAt(PixelSize size)
+        {
+            using var raster = new SKBitmap(new SKImageInfo(size.Width, size.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
             using (var canvas = new SKCanvas(raster))
             {
                 canvas.Clear(SKColors.Transparent);
-                canvas.Scale(width / mBounds.Width, height / mBounds.Height);
+                canvas.Scale(size.Width / mBounds.Width, size.Height / mBounds.Height);
                 canvas.Translate(-mBounds.Left, -mBounds.Top);
                 canvas.DrawPicture(mPicture);
             }
-            mBitmap?.Dispose();
-            mBitmap = ToAvalonia(raster);
-            return mBitmap;
+            return ToAvalonia(raster);
         }
 
         protected override void Release()

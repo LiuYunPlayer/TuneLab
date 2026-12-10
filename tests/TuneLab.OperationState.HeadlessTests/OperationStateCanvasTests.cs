@@ -106,6 +106,65 @@ public class OperationStateCanvasTests(OperationStateHarness ui)
     });
 
     [Fact]
+    public Task CursorFollowsThePluginAndIsClearedWithTheInstance() => ui.Run(() =>
+    {
+        using var canvas = new CanvasWindow();
+        Assert.Same(CanvasCursor.Default, canvas.Host.Cursor);
+        Assert.Null(canvas.View.Cursor);
+
+        canvas.Host.Cursor = CanvasCursor.SizeVertical;
+        Assert.Same(CanvasCursor.SizeVertical, canvas.Host.Cursor);
+        Assert.NotNull(canvas.View.Cursor);
+        canvas.Host.Cursor = CanvasCursor.Default;
+        Assert.Null(canvas.View.Cursor);
+        Assert.Throws<ArgumentNullException>(() => canvas.Host.Cursor = null!);
+
+        // 实例作废：宿主换回 Default，旧实例再设不生效；新实例从 Default 开始。
+        canvas.Host.Cursor = CanvasCursor.Move;
+        Assert.NotNull(canvas.View.Cursor);
+        ICanvasHost? replacement = null;
+        canvas.View.SetFactory(host => { replacement = host; return new CanvasProbe("replacement"); });
+        Assert.Null(canvas.View.Cursor);
+        canvas.Host.Cursor = CanvasCursor.Cross;
+        Assert.Null(canvas.View.Cursor);
+        Render(canvas.Window);
+        Assert.NotNull(replacement);
+        Assert.Same(CanvasCursor.Default, replacement!.Cursor);
+        replacement.Cursor = CanvasCursor.IBeam;
+        Assert.NotNull(canvas.View.Cursor);
+    });
+
+    [Fact]
+    public Task CustomCursorIsRasterizedFromTheImageAndFallsBackWhenDisposed() => ui.Run(() =>
+    {
+        using var canvas = new CanvasWindow();
+        Assert.Throws<ArgumentOutOfRangeException>(() => CanvasCursor.FromImage(CanvasImage.FromPixelData(1, 1, new byte[4]), 0, 16, new Point(0, 0)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CanvasCursor.FromImage(CanvasImage.FromPixelData(1, 1, new byte[4]), 16, 16, new Point(double.NaN, 0)));
+
+        var svg = """<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6" fill="red"/></svg>"""u8;
+        using var vector = CanvasImage.FromEncodedData(svg);
+        var round = CanvasCursor.FromImage(vector, 24, 24, new Point(12, 12));
+        canvas.Host.Cursor = round;
+        var shown = canvas.View.Cursor;
+        Assert.NotNull(shown);
+        canvas.Host.Cursor = CanvasCursor.Default;
+        canvas.Host.Cursor = round;
+        Assert.Same(shown, canvas.View.Cursor);   // 同一对象按缓存复用，不重复栅格化
+
+        // 位图、热点超出区域（钳进来）、尺寸超上限（等比缩小）都照样出指针。
+        using var raster = CanvasImage.FromPixelData(2, 2, new byte[16]);
+        canvas.Host.Cursor = CanvasCursor.FromImage(raster, 500, 40, new Point(900, -5));
+        Assert.NotNull(canvas.View.Cursor);
+
+        // 图片已 Dispose：按 Default（记错误、不抛）。
+        var gone = CanvasImage.FromPixelData(2, 2, new byte[16]);
+        var stale = CanvasCursor.FromImage(gone, 16, 16, new Point(0, 0));
+        gone.Dispose();
+        canvas.Host.Cursor = stale;
+        Assert.Null(canvas.View.Cursor);
+    });
+
+    [Fact]
     public Task AwaitedCommitDoesNotTakeAnotherEditorsUncommittedCommands() => ui.Run(async () =>
     {
         using var canvas = new CanvasWindow();

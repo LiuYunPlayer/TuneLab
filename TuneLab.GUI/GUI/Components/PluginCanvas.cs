@@ -575,7 +575,11 @@ internal sealed class PluginCanvas : Component
     }
 
     // 设备像素比变了（窗口拖到另一块屏幕）：插件按它生成的位图、宿主栅格化的 SVG 都要按新比例重画。
-    void OnScalingChanged(object? sender, System.EventArgs e) => RequestRender();
+    void OnScalingChanged(object? sender, System.EventArgs e)
+    {
+        mSession?.ApplyCursor();   // 自定义指针按新缩放重新栅格化
+        RequestRender();
+    }
 
     double Scaling => mTopLevel?.RenderScaling ?? 1;
 
@@ -695,6 +699,56 @@ internal sealed class PluginCanvas : Component
         _ => CanvasMouseButton.Other,
     };
 
+    // 标准形状：指针对象建一次复用。Default 为 null（继承外层）。
+    static Avalonia.Input.Cursor? ToAvaloniaCursor(CanvasCursorKind kind) => kind switch
+    {
+        CanvasCursorKind.SizeVertical => SizeVerticalCursor,
+        CanvasCursorKind.SizeHorizontal => SizeHorizontalCursor,
+        CanvasCursorKind.Move => MoveCursor,
+        CanvasCursorKind.Cross => CrossCursor,
+        CanvasCursorKind.NotAllowed => NotAllowedCursor,
+        CanvasCursorKind.IBeam => IBeamCursor,
+        _ => null,
+    };
+
+    // 自定义：按逻辑尺寸 × 屏幕缩放栅格化，边长超过 MaxCursorPixels 时等比缩小（各平台指针尺寸有上限）；热点同比换算并钳进位图。
+    // 图片已 Dispose 返回 null。
+    static Avalonia.Input.Cursor? CreateCustomCursor(CanvasCursor cursor, double scaling)
+    {
+        if (cursor.Image is null)
+            return null;
+        CanvasImageFactory.Content content;
+        try
+        {
+            if (cursor.Image.Content is not CanvasImageFactory.Content c)
+                return null;
+            content = c;
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+        double scale = scaling * Math.Min(1, MaxCursorPixels / (Math.Max(cursor.Width, cursor.Height) * scaling));
+        int width = Math.Clamp((int)Math.Round(cursor.Width * scale), 1, MaxCursorPixels);
+        int height = Math.Clamp((int)Math.Round(cursor.Height * scale), 1, MaxCursorPixels);
+        using var bitmap = content.CreateBitmap(new PixelSize(width, height));
+        if (bitmap == null)
+            return null;
+        var hotspot = new PixelPoint(
+            Math.Clamp((int)Math.Round(cursor.Hotspot.X * scale), 0, width - 1),
+            Math.Clamp((int)Math.Round(cursor.Hotspot.Y * scale), 0, height - 1));
+        return new Avalonia.Input.Cursor(bitmap, hotspot);
+    }
+
+    const int MaxCursorPixels = 128;
+
+    static readonly Avalonia.Input.Cursor SizeVerticalCursor = new(StandardCursorType.SizeNorthSouth);
+    static readonly Avalonia.Input.Cursor SizeHorizontalCursor = new(StandardCursorType.SizeWestEast);
+    static readonly Avalonia.Input.Cursor MoveCursor = new(StandardCursorType.SizeAll);
+    static readonly Avalonia.Input.Cursor CrossCursor = new(StandardCursorType.Cross);
+    static readonly Avalonia.Input.Cursor NotAllowedCursor = new(StandardCursorType.No);
+    static readonly Avalonia.Input.Cursor IBeamCursor = new(StandardCursorType.Ibeam);
+
     // 一个插件控件实例的宿主面（即交给它的 ICanvasHost）。Close 之后一切写回不生效。
     class Session(PluginCanvas view, IDataProperty<PropertyValue> field) : ICanvasHost
     {
@@ -724,6 +778,57 @@ internal sealed class PluginCanvas : Component
             if (IsAlive && !view.mRendering)
                 view.RequestRender();
         }
+
+        // 指针形状：设在画布控件自己身上——指针在画布上（或拖动中捕获在画布上）时 Avalonia 显示它，离开时自然换回外层的；
+        // Default 即不设（null），继承外层（参数面板按着 Shift 的 I 形等）。实例作废时清回（见 Close / Fault）。
+        // 自定义图片指针按（对象, 屏幕缩放）缓存在本实例上，实例作废时一并释放——实例随每次提交更换，缓存不会无限长。
+        public CanvasCursor Cursor
+        {
+            get => mCursor;
+            set
+            {
+                VerifyThread();
+                ArgumentNullException.ThrowIfNull(value);
+                if (!IsAlive || ReferenceEquals(value, mCursor))
+                    return;
+                mCursor = value;
+                ApplyCursor();
+            }
+        }
+        CanvasCursor mCursor = CanvasCursor.Default;
+
+        // 屏幕缩放变了：自定义指针要按新缩放重新栅格化。
+        public void ApplyCursor()
+        {
+            if (IsAlive)
+                view.Cursor = mCursor.Kind == CanvasCursorKind.Image ? CustomCursor(mCursor) : ToAvaloniaCursor(mCursor.Kind);
+        }
+
+        Avalonia.Input.Cursor? CustomCursor(CanvasCursor cursor)
+        {
+            double scaling = view.Scaling;
+            if (mCustomCursors.TryGetValue((cursor, scaling), out var cached))
+                return cached;
+            var created = CreateCustomCursor(cursor, scaling);
+            if (created == null)
+            {
+                Log.Error(PluginPrefix + "Canvas cursor image was disposed (or could not be rasterized); showing the default cursor.");
+                return null;
+            }
+            mCustomCursors[(cursor, scaling)] = created;
+            return created;
+        }
+
+        void ResetCursor()
+        {
+            mCursor = CanvasCursor.Default;
+            view.Cursor = null;
+            foreach (var cursor in mCustomCursors.Values)
+                cursor.Dispose();
+            mCustomCursors.Clear();
+        }
+
+        readonly Dictionary<(CanvasCursor, double), Avalonia.Input.Cursor> mCustomCursors = [];
 
         // 见 PluginCanvas.IsInUse；与 UpdateLock 登记 EditGate 同一个判据。
         public bool InUse => IsAlive && (mEditCount > 0 || mPopup != null || mDialogCount > 0);
@@ -813,6 +918,7 @@ internal sealed class PluginCanvas : Component
         public void Fault()
         {
             IsFaulted = true;
+            ResetCursor();
             ClosePopup();
             UpdateLock();
             view.RequestRender();
@@ -820,6 +926,7 @@ internal sealed class PluginCanvas : Component
 
         public void Close()
         {
+            ResetCursor();
             mClosed = true;
             ClosePopup();
             UpdateLock();

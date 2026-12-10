@@ -31,6 +31,14 @@ public interface ICanvasHost
     // 请求重画（合并到下一帧）。
     void Invalidate();
 
+    // 指针形状：指针在画布上时显示，离开画布时宿主换回外面的指针。插件按位置自己设（一般在 OnMouseMove 里：靠近锚点设
+    // CanvasCursor.Move、离开设回 CanvasCursor.Default）——宿主不按位置替插件改，设了就一直是它，直到插件再设。
+    // · 拖动途中（按下认领了这次拖动之后）指针拖出画布也保持插件设的形状，松开后按所在位置重新决定。
+    // · Default = 不指定，用宿主在这里本来的指针（参数面板按着 Shift 时是拉选区的 I 形，等等）。
+    // · 新实例从 Default 开始；实例作废后宿主换回 Default，此后再设不生效。设 null 抛 ArgumentNullException。
+    // 自定义图片指针见 CanvasCursor.FromImage。
+    CanvasCursor Cursor { get; set; }
+
     // 编辑状态（是否正在编辑只有插件知道，宿主不猜）——
     // · BeginEdit / EndEdit 成对调用：在两者之间视为面板仍在使用，所在窗口的属性面板不刷新、本实例不会被换掉。
     //   计数、可嵌套（几种操作可能同时进行，如拖着点的同时按住方向键）：每个 BeginEdit 配一个 EndEdit，全部结束才解锁。

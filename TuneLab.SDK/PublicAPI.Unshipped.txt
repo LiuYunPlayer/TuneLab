@@ -5,6 +5,14 @@ static TuneLab.SDK.AutomationConfig.Create() -> TuneLab.SDK.AutomationConfig!
 static TuneLab.SDK.ButtonConfig.Create(string! text, System.Func<TuneLab.SDK.IButtonClickContext!, System.Threading.Tasks.Task!>! onClick) -> TuneLab.SDK.ButtonConfig!
 static TuneLab.SDK.CanvasBrush.Solid(TuneLab.Foundation.Color color) -> TuneLab.SDK.CanvasBrush!
 static TuneLab.SDK.CanvasConfig.Create(double preferredWidth, double preferredHeight, System.Func<TuneLab.SDK.ICanvasHost!, TuneLab.SDK.ICanvasControl!>! createControl) -> TuneLab.SDK.CanvasConfig!
+static TuneLab.SDK.CanvasCursor.Cross.get -> TuneLab.SDK.CanvasCursor!
+static TuneLab.SDK.CanvasCursor.Default.get -> TuneLab.SDK.CanvasCursor!
+static TuneLab.SDK.CanvasCursor.FromImage(TuneLab.SDK.CanvasImage! image, double width, double height, TuneLab.Foundation.Point hotspot) -> TuneLab.SDK.CanvasCursor!
+static TuneLab.SDK.CanvasCursor.IBeam.get -> TuneLab.SDK.CanvasCursor!
+static TuneLab.SDK.CanvasCursor.Move.get -> TuneLab.SDK.CanvasCursor!
+static TuneLab.SDK.CanvasCursor.NotAllowed.get -> TuneLab.SDK.CanvasCursor!
+static TuneLab.SDK.CanvasCursor.SizeHorizontal.get -> TuneLab.SDK.CanvasCursor!
+static TuneLab.SDK.CanvasCursor.SizeVertical.get -> TuneLab.SDK.CanvasCursor!
 static TuneLab.SDK.CanvasDrawingExtensions.DrawCircle(this TuneLab.SDK.ICanvasDrawing! drawing, TuneLab.Foundation.Point center, double radius, TuneLab.SDK.CanvasBrush? fill, TuneLab.SDK.CanvasPen? stroke) -> void
 static TuneLab.SDK.CanvasDrawingExtensions.DrawEllipse(this TuneLab.SDK.ICanvasDrawing! drawing, TuneLab.Foundation.Point center, double radiusX, double radiusY, TuneLab.SDK.CanvasBrush? fill, TuneLab.SDK.CanvasPen? stroke) -> void
 static TuneLab.SDK.CanvasDrawingExtensions.DrawPolygon(this TuneLab.SDK.ICanvasDrawing! drawing, System.Collections.Generic.IReadOnlyList<TuneLab.Foundation.Point>! points, TuneLab.SDK.CanvasBrush? fill, TuneLab.SDK.CanvasPen? stroke) -> void
@@ -67,6 +75,7 @@ TuneLab.SDK.CanvasConfig.PreferredHeight.get -> double
 TuneLab.SDK.CanvasConfig.PreferredWidth.get -> double
 TuneLab.SDK.CanvasConfig.Summary.get -> string?
 TuneLab.SDK.CanvasConfig.WithSummary(string! summary) -> TuneLab.SDK.CanvasConfig!
+TuneLab.SDK.CanvasCursor
 TuneLab.SDK.CanvasDrawingExtensions
 TuneLab.SDK.CanvasEvent
 TuneLab.SDK.CanvasEvent.Handled.get -> bool
@@ -147,6 +156,8 @@ TuneLab.SDK.CanvasKeyEvent
 TuneLab.SDK.CanvasKeyEvent.IsRepeat.get -> bool
 TuneLab.SDK.CanvasKeyEvent.Key.get -> TuneLab.SDK.CanvasKey
 TuneLab.SDK.CanvasKeyEvent.Modifiers.get -> TuneLab.SDK.CanvasModifierKeys
+TuneLab.SDK.ICanvasHost.Cursor.get -> TuneLab.SDK.CanvasCursor!
+TuneLab.SDK.ICanvasHost.Cursor.set -> void
 TuneLab.SDK.IPlayback
 TuneLab.SDK.IPlayback.IsPlaying.get -> TuneLab.Foundation.IReadOnlyNotifiableProperty<bool>!
 TuneLab.SDK.IPlayback.Time.get -> TuneLab.Foundation.IReadOnlyNotifiableProperty<double>!
