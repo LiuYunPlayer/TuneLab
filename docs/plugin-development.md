@@ -523,6 +523,13 @@ The user can't clear value-only data in the UI (as with orphan data: kept, not s
 - **Multi-selection**: the default is shared by the whole declaration. If the selected objects' old values convert to different results, no single default represents them all — return the plain default then.
 - **Why changing the shape under the old key always fails when the types match**: panel edits change the value currently shown and write the whole thing back (adding a tag writes "the shown tags + the new one"). When the old and new shapes have the same type, the host shows the old value as is, the user's edit builds on it, and the converted value you offered as the default never appears.
 
+**Changing a field's meaning: the version travels with the value being edited.** When the shape stays but the meaning changes (say a bug fix would change how old projects sound, and untouched old projects should stay as they were), you need a marker saying "interpret this data by the new rule". A plugin only writes the key being edited — a canvas writes its own value through `CommitValue`, an ordinary control's key is written by the host — so an edit can't also update some other key. The marker therefore can't live on the part or under another key; it has to live inside the edited value itself:
+
+- **Canvases (`CanvasConfig` / `TimelineCanvasConfig` / `TimelineLaneCanvasConfig`)**: you decide the whole value, so put the marker in it — a version member in the object, or simply tell old and new apart by shape (new shape = new rule). Data and marker are written by the same commit, which is one undo step by construction. One more reason to prefer an object at the top level (see §10.1).
+- **Ordinary fields (sliders, combo boxes, automation tracks, …)**: the value has no room for a marker, so changing its meaning takes a new key: the new key follows the new rule, the old key is read-only and interpreted by the old rule (declare it value-only).
+- **Evolve each feature on its own** — no single version number covering everything: bumping it would make a fix in one place take effect, and change the sound, when the user only edited something else.
+- **Upgrade only when the user edits**: no marker = old rule. Don't stamp old data with a marker when a project opens — that would modify the project just by opening it.
+
 ### 5.3 Input live view `IVoiceSynthesisContext` and `IVoiceSynthesisNote`
 
 > The session itself (`IVoiceSynthesisSession`) now declares only **`DefaultLyric`** (`string`, the default lyric for a new note) — it is a runtime value consumed only after creation and does not participate in pre-construction declaration, so it stays on the session instance; all other declarations (tracks/panels) are on the engine (§5.2).

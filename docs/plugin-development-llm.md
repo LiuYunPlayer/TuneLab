@@ -305,6 +305,7 @@ public interface IExtensionSettingsContext { PropertyObject Settings { get; } } 
 - ❌ `GetValue(key, 0)` 读数值 → `0` 推断成 int，老宿主恒返回默认值；用 `GetDouble`。
 - ❌ 把多选读出的 `Multiple` 写回去 → 它不是值，宿主拒绝写入；没改值就别提交。
 - ❌ 改了字段的值形状仍用原键 → 换新键（见「声明里的闭包与字段演进」）；宿主的类型兜底不能用来迁移。
+- ❌ 改字段含义（会让老工程变声）时把版本标记放在 part 或别的键上 → 插件只能写正在编辑的那个键：画布把版本放进自己的值（版本成员或新旧形状区分），普通字段换新键、旧键只传值按旧规则读；按功能各自演进，不设总版本号；没标记=旧规则，打开工程时不补标记。
 - ❌ 闭包里捕获声明 context / 视图 → 只捕获取出的值，context 只在声明调用期间有效。
 - ❌ 声明依赖插件自算的数据，数据变了却不调 `InvalidatePart`/`InvalidateNotes` → 面板停在旧样子。
 - ❌ `cond ? null : PropertyValue.Create(x)` → `PropertyValue` 是结构体，裸 `null` 编译不过，写 `(PropertyValue?)null`。
