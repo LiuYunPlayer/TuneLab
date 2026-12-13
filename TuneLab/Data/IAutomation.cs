@@ -3,10 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using TuneLab.Base.Data;
-using TuneLab.Base.Event;
-using TuneLab.Base.Structures;
-using TuneLab.Extensions.Formats.DataInfo;
+using TuneLab.Foundation;
+using TuneLab.SDK;
 
 namespace TuneLab.Data;
 
@@ -19,8 +17,10 @@ internal interface IAutomation : IDataObject<AutomationInfo>
     double[] GetValues(IReadOnlyList<double> ticks);
     void AddLine(IReadOnlyList<AnchorPoint> points, double extend);
     void Clear(double start, double end, double extend);
-    void AddPoints(IReadOnlyList<AnchorPoint> points);
+    void InsertPoint(AnchorPoint point);
+    void DeletePoints(double start, double end);
     void DeletePoints(IReadOnlyList<AnchorPoint> points);
+    void MoveSelectedPoints(double offsetPos, double offsetValue);
 }
 
 internal static class IAutomationExtension

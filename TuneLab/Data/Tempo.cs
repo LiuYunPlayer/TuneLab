@@ -3,8 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using TuneLab.Base.Data;
-using TuneLab.Extensions.Formats.DataInfo;
+using TuneLab.Foundation;
+using TuneLab.SDK;
 
 namespace TuneLab.Data;
 
@@ -19,9 +19,10 @@ internal abstract class Tempo(DataObject parent) : DataObject(parent), IDataObje
         Bpm = Bpm
     };
 
-    void IDataObject<TempoInfo>.SetInfo(TempoInfo info)
+    public void SetInfo(TempoInfo info)
     {
-        IDataObject<TempoInfo>.SetInfo(Pos, info.Pos);
-        IDataObject<TempoInfo>.SetInfo(Bpm, info.Bpm);
+        using var _ = MergeNotify();
+        Pos.SetInfo(info.Pos);
+        Bpm.SetInfo(info.Bpm);
     }
 }

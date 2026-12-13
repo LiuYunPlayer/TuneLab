@@ -8,8 +8,9 @@
 		<BuiltInComInteropSupport>true</BuiltInComInteropSupport>
 		<ApplicationManifest>app.manifest</ApplicationManifest>
 		<LangVersion>latest</LangVersion>
-		<Version>1.5.6</Version>
+		<Version>2.1.1</Version>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<ApplicationIcon>Assets\TuneLab.ico</ApplicationIcon>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -17,35 +18,76 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Avalonia" Version="11.0.11" />
-		<PackageReference Include="Avalonia.Svg.Skia" Version="11.0.0.18" />
-		<PackageReference Include="Avalonia.Themes.Fluent" Version="11.0.11" />
-		<PackageReference Include="Avalonia.Fonts.Inter" Version="11.0.11" />
-		<PackageReference Include="Avalonia.ReactiveUI" Version="11.0.11" />
-		<PackageReference Include="Avalonia.Desktop" Version="11.0.11" />
+		<AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+			<_Parameter1>TuneLab.Tests</_Parameter1>
+		</AssemblyAttribute>
+		<!-- 文档截图工具（tools/ScreenshotBot）：复用启动初始化与主窗口，故需内部可见。 -->
+		<AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+			<_Parameter1>TuneLab.ScreenshotBot</_Parameter1>
+		</AssemblyAttribute>
+		<!-- 命令行（TuneLab.Cli）：命令注册表与线上协议都在这里，故需内部可见。 -->
+		<AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+			<_Parameter1>TuneLab.Cli</_Parameter1>
+		</AssemblyAttribute>
+	</ItemGroup>
+
+	<ItemGroup>
+	  <Content Include="Assets\TuneLab.ico" />
+	  <!-- 文件类型图标（.tlpx / .tlp / .tlx）：shell 的 DefaultIcon 指向安装目录里的这几个 ico
+	       文件，所以必须真的随发布落地（故 CopyToOutputDirectory）；App 内不加载它们，
+	       从 Avalonia 资源里剔除免得白白编进程序集。生成器见 tools/icons/。 -->
+	  <AvaloniaResource Remove="Assets\FileIcons\**" />
+	  <Content Include="Assets\FileIcons\*.ico" CopyToOutputDirectory="PreserveNewest" />
+	  <!-- 许可文本随安装目录落地：分发二进制就得带着自家 MIT 与各第三方组件的声明
+	       （其中 LAME / CUETools 是 LGPL，声明是分发义务而非可选）。About 窗的
+	       Licenses 按钮直接打开安装目录里的这份 THIRD-PARTY-NOTICES.txt，故必须真的到位。 -->
+	  <Content Include="..\LICENSE.txt" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+	  <Content Include="..\THIRD-PARTY-NOTICES.txt" Link="THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Avalonia" Version="11.3.15" />
+		<PackageReference Include="Avalonia.AvaloniaEdit" Version="11.2.0" />
+		<PackageReference Include="Avalonia.Svg.Skia" Version="11.3.0" />
+		<PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.15" />
+		<PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.15" />
+		<PackageReference Include="Avalonia.ReactiveUI" Version="11.3.8" />
+		<PackageReference Include="Avalonia.Desktop" Version="11.3.15" />
 		<!--Condition below is needed to remove Avalonia.Diagnostics package from build output in Release configuration.-->
-		<PackageReference Condition="'$(Configuration)' == 'Debug'" Include="Avalonia.Diagnostics" Version="11.0.11" />
+		<PackageReference Condition="'$(Configuration)' == 'Debug'" Include="Avalonia.Diagnostics" Version="11.3.15" />
 		<PackageReference Include="BunLabs.NAudio.Flac" Version="2.0.1" />
+		<PackageReference Include="CUETools.Codecs.FLAKE" Version="1.0.5" />
+		<PackageReference Include="NAudio.Lame" Version="2.1.0" />
+		<PackageReference Include="OggVorbisEncoder" Version="1.2.2" />
 		<PackageReference Include="csharp-kana" Version="1.0.1" />
-		<PackageReference Include="csharp-pinyin" Version="1.0.0" />
+		<PackageReference Include="csharp-pinyin" Version="1.0.1" />
 		<PackageReference Include="Flurl.Http" Version="4.0.2" />
-		<PackageReference Include="Markdown.Avalonia" Version="11.0.2" />
-		<PackageReference Include="Microsoft.Extensions.ObjectPool" Version="8.0.6" />
+		<PackageReference Include="Jint" Version="4.10.0" />
+		<PackageReference Include="Markdown.Avalonia" Version="11.0.3-a1" />
+		<PackageReference Include="Markdig" Version="0.43.0" />
+		<PackageReference Include="MeltySynth" Version="2.4.1" />
+		<PackageReference Include="Microsoft.Extensions.ObjectPool" Version="8.0.13" />
 		<PackageReference Include="NAudio" Version="2.2.1" />
+		<PackageReference Include="NAudio.Vorbis" Version="1.5.0" />
 		<PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
 		<PackageReference Include="NLayer.NAudioSupport" Version="1.4.0" />
-		<PackageReference Include="PinYinConverterCore" Version="1.0.2" />
 		<PackageReference Include="ppy.SDL2-CS" Version="1.0.741-alpha" />
-		<PackageReference Include="Svg.Skia" Version="1.0.0.18" />
-		<PackageReference Include="Tomlyn" Version="0.17.0" />
-		<PackageReference Include="ZstdSharp.Port" Version="0.8.1" />
+		<PackageReference Include="Svg.Skia" Version="3.0.2" />
+		<PackageReference Include="System.Net.Http" Version="4.3.4" />
+		<PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+		<PackageReference Include="System.Text.RegularExpressions" Version="4.3.1" />
+		<PackageReference Include="Tomlyn" Version="0.18.0" />
+		<PackageReference Include="ZstdSharp.Port" Version="0.8.5" />
+		<PackageReference Include="System.Formats.Cbor" Version="8.0.0" />
 	</ItemGroup>
 
 	<ItemGroup>
 	  <ProjectReference Include="..\ExtensionInstaller\ExtensionInstaller.csproj" />
-	  <ProjectReference Include="..\TuneLab.Base\TuneLab.Base.csproj" />
-	  <ProjectReference Include="..\TuneLab.Extensions.Formats\TuneLab.Extensions.Formats.csproj" />
-	  <ProjectReference Include="..\TuneLab.Extensions.Voices\TuneLab.Extensions.Voices.csproj" />
+	  <ProjectReference Include="..\TuneLab.Hosting.Foundation\TuneLab.Hosting.Foundation.csproj" />
+	  <ProjectReference Include="..\TuneLab.Foundation\TuneLab.Foundation.csproj" />
+	  <ProjectReference Include="..\TuneLab.I18N\TuneLab.I18N.csproj" />
+	  <ProjectReference Include="..\TuneLab.GUI\TuneLab.GUI.csproj" />
+	  <ProjectReference Include="..\TuneLab.SDK\TuneLab.SDK.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -53,4 +95,52 @@
 	    <CopyToOutputDirectory>Always</CopyToOutputDirectory>
 	  </None>
 	</ItemGroup>
+
+	<!-- 用户手册随包发布。唯一真相源就是 docs/ 下那一份（Link 只把它落到输出目录，仓库里不留副本）：
+	     手册里的图片写作 images/manual/*.png，故输出目录按同样的相对结构摆，渲染时 baseDir 取 Resources\Manual。
+	     文件名用文化码（同 Resources\ScriptDoc 范式）：缺当前语言则回退，见 ManualLibrary。 -->
+	<ItemGroup>
+	  <Content Include="..\docs\user-manual.zh-CN.md" Link="Resources\Manual\zh-CN.md" CopyToOutputDirectory="PreserveNewest" />
+	  <Content Include="..\docs\images\manual\*.png" Link="Resources\Manual\images\manual\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+	</ItemGroup>
+
+	<!-- Legacy 兼容层：主程序对 Compat.Legacy 与冻结 legacy SDK 零编译依赖
+	     （无 ProjectReference，运行时经反射加载，见 LegacyCompatLoader）。这里仅在构建期一同产出：
+	     先构建 Compat.Legacy（自带冻结 legacy 三件 dll），再把其产物拷进主程序输出目录，供反射加载与
+	     Default ALC 解析野外插件的绑定。Compat 不在 TuneLab.sln，故全仓 rename/analyzer fix-all 不波及。 -->
+	<PropertyGroup>
+		<LegacyCompatProject>$(MSBuildThisFileDirectory)..\legacy\compat\TuneLab.Hosting.Compat.Legacy\TuneLab.Hosting.Compat.Legacy.csproj</LegacyCompatProject>
+		<LegacyCompatOutputDir>$(MSBuildThisFileDirectory)..\legacy\compat\TuneLab.Hosting.Compat.Legacy\bin\$(Configuration)\net8.0\</LegacyCompatOutputDir>
+	</PropertyGroup>
+
+	<!-- RemoveProperties：Compat.Legacy 是反射加载的纯 net8.0 托管库，不该继承主程序 publish 的
+	     RuntimeIdentifier/自包含/单文件属性（否则子项目按未还原的 RID 目标构建，报 NETSDK1047）。
+	     Restore 与 Build 分两次调用：Compat.Legacy 无 ProjectReference，主程序的隐式 restore 不覆盖它，
+	     clean 环境（CI/新 clone）没有 project.assets.json 会报 NETSDK1004；且二者须分开，单次调用里项目只
+	     求值一次、会在 assets 生成前固化，Build 仍读不到还原结果。 -->
+	<Target Name="BuildLegacyCompat" BeforeTargets="Build">
+		<MSBuild Projects="$(LegacyCompatProject)" Targets="Restore" Properties="Configuration=$(Configuration)"
+				 RemoveProperties="RuntimeIdentifier;RuntimeIdentifiers;SelfContained;PublishSingleFile" />
+		<MSBuild Projects="$(LegacyCompatProject)" Targets="Build" Properties="Configuration=$(Configuration)"
+				 RemoveProperties="RuntimeIdentifier;RuntimeIdentifiers;SelfContained;PublishSingleFile" />
+	</Target>
+
+	<Target Name="CopyLegacyCompat" AfterTargets="Build" DependsOnTargets="BuildLegacyCompat">
+		<ItemGroup>
+			<LegacyCompatBinary Include="$(LegacyCompatOutputDir)*.dll;$(LegacyCompatOutputDir)*.pdb" />
+		</ItemGroup>
+		<Copy SourceFiles="@(LegacyCompatBinary)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+	</Target>
+
+	<!-- publish 只收集 ResolvedFileToPublish 清单，CopyLegacyCompat 散拷进 OutDir 的文件不会被带走，
+	     须另行注入清单，否则安装包缺兼容层、legacy 插件全部 skipped。 -->
+	<Target Name="PublishLegacyCompat" AfterTargets="ComputeResolvedFilesToPublishList" DependsOnTargets="BuildLegacyCompat">
+		<ItemGroup>
+			<LegacyCompatPublishBinary Include="$(LegacyCompatOutputDir)*.dll" />
+			<ResolvedFileToPublish Include="@(LegacyCompatPublishBinary)">
+				<RelativePath>%(LegacyCompatPublishBinary.Filename)%(LegacyCompatPublishBinary.Extension)</RelativePath>
+				<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+			</ResolvedFileToPublish>
+		</ItemGroup>
+	</Target>
 </Project>

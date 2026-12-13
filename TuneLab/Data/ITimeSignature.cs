@@ -4,10 +4,12 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using TuneLab.Foundation;
+using TuneLab.SDK;
 
 namespace TuneLab.Data;
 
-internal interface ITimeSignature : IMeter
+internal interface ITimeSignature : IDataObject<TimeSignatureInfo>, IMeter
 {
     int BarIndex { get; }
     int GlobalBeatIndex { get; }

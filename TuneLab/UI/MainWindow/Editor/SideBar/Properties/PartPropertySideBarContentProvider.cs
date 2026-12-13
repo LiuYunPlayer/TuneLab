@@ -1,0 +1,587 @@
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Layout;
+using Avalonia.Threading;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using TuneLab.Foundation;
+using TuneLab.Data;
+using TuneLab.GUI;
+using TuneLab.GUI.Controllers;
+using TuneLab.SDK;
+using Avalonia.Media;
+using TuneLab.GUI.Components;
+using TuneLab.Utils;
+using TuneLab.I18N;
+using TuneLab.Configs;
+using static TuneLab.GUI.Dialog;
+
+namespace TuneLab.UI;
+
+// 目标 part 的来源：钢琴窗当前编辑的 part（Current）或编排区选中的 part 集（Selected）。决定大标题文案。
+internal enum PartPanelSource { Current, Selected }
+
+// Part 作用域属性侧栏：Preset / Voice / Properties / Automation。与 note 作用域面板（见 NotePropertySideBarContentProvider）、
+// 效果器面板（见 EffectsSideBarContentProvider）各为独立页签，各自订阅当前 part 的数据层事件、互不引用（靠事件解耦）。
+//
+// 目标 part 由宿主按焦点感知下发（见 Editor.UpdatePartPanelTarget）：单 part = 单选，多 part = 编排区多选。
+// 多选语义：Gain（公共属性）始终合并展示；动态属性仅当全部 part 同引擎（Kind+Type 一致）时调该引擎 GetPartPropertyConfig
+// 合并展示，混源则只剩 Gain；Automation 仅单选或同引擎多选才合并展示。
+internal class PartPropertySideBarContentProvider : ISideBarContentProvider
+{
+    public SideBar.SideBarContent Content => new() { Icon = Assets.Part.GetImage(Style.LIGHT_WHITE), Name = Title, Items = [mPresetPanel, mVoicePanel, mPartPanel, mAutomationPanel] };
+
+    // 大标题随目标 part 变化（重命名/选中变化/单多切换）实时更新，宿主据此刷新 SideBar 顶栏。
+    public event Action? TitleChanged;
+    public string Title { get; private set; } = "Part".Tr(TC.Property);
+
+    public PartPropertySideBarContentProvider()
+    {
+        SideBarSection.Attach(mPresetPanel, "Preset".Tr(TC.Property), lineAbove: false);   // 与 Voice 同显同隐，有内容时恒为首个分组
+        mPresetContent.Children.Add(new Border() { Height = 1, Background = Style.BACK.ToBrush() });
+
+        mPresetMoreButton = new TuneLab.GUI.Components.Button() { Width = 28, Height = 28 }
+            .AddContent(new() { Item = new BorderItem() { CornerRadius = 4 }, ColorSet = new() { Color = Style.BUTTON_NORMAL, HoveredColor = Style.BUTTON_NORMAL_HOVER, PressedColor = Style.INTERFACE } })
+            .AddContent(new() { Item = new TextItem() { Text = "⋯", FontSize = 16 }, ColorSet = new() { Color = Colors.White } });
+        mPresetMoreButton.Clicked += OnPresetMoreButtonClicked;
+
+        // 点开自定义 Flyout，列 None + 各 preset（点击应用、行右侧 ✕ 删除）。钮文字显示当前 part 关联的 preset。
+        // 触发钮用深色（Style.BACK）+ ▾，与 Voice/属性等下拉外观统一（不再用偏亮的 BUTTON_NORMAL）。
+        mPresetButton = new TuneLab.GUI.Components.Button() { Height = 28, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch }
+            .AddContent(new() { Item = new BorderItem() { CornerRadius = 4 }, ColorSet = new() { Color = Style.BACK, HoveredColor = Style.BACK } });
+        mPresetLabel = new ButtonContent() { Item = new TextItem() { Text = NonePresetOption, FontSize = 12 }, ColorSet = new() { Color = Style.LIGHT_WHITE } };
+        mPresetButton.AddContent(mPresetLabel);
+        mPresetButton.Clicked += OnPresetButtonClicked;
+
+        mPresetFlyout = new Flyout() { Placement = PlacementMode.BottomEdgeAlignedLeft };
+        mPresetFlyout.FlyoutPresenterClasses.Add("agent-menu");
+        mPresetFlyout.Closed += (_, _) =>
+        {
+            mPresetFlyoutJustClosed = true;   // light-dismiss 再次点钮时先关闭，置标志让随后 Click 不重开 → toggle
+            Dispatcher.UIThread.Post(() => mPresetFlyoutJustClosed = false, DispatcherPriority.Input);
+        };
+
+        // 缩进 24（与其它控件一致）：整行 Margin(24,12)，⋯ 钮靠右即距面板边 24，主钮填满、与 ⋯ 间隔 8。
+        var presetRow = new DockPanel() { LastChildFill = true, Margin = new(24, 12) };
+        DockPanel.SetDock(mPresetMoreButton, Dock.Right);
+        presetRow.Children.Add(mPresetMoreButton);
+        mPresetButton.Margin = new(0, 0, 8, 0);
+        presetRow.Children.Add(mPresetButton);
+        mPresetContent.Children.Add(presetRow);   // 末尾不画线：下一个分组标题自带顶线（见 SideBarSection）
+        mPresetPanel.Content = mPresetContent;
+
+        SideBarSection.Attach(mVoicePanel, "Voice".Tr(TC.Property));
+        mVoiceContent.Children.Add(new Border() { Height = 1, Background = Style.BACK.ToBrush() });
+        mVoiceContent.Children.Add(mPartVoiceController);
+        mVoicePanel.Content = mVoiceContent;
+
+        SideBarSection.Attach(mPartPanel, "Properties".Tr(TC.Property));
+        mPartContent.Children.Add(new Border() { Height = 1, Background = Style.BACK.ToBrush() });
+        mPartContent.Children.Add(SideBarSection.CreateInset());
+        mPartContent.Children.Add(mPartFixedController);
+        mPartContent.Children.Add(mPartPropertiesController);
+        // 插件按钮执行完 → 重新询问 part 声明（按钮动的是插件状态，面板选项可能随之变）。
+        mPartPropertiesController.ButtonActionCompleted += ReconcilePartController;
+        // 无目标 part 时盖遮罩（压暗 + 挡交互），提示去选 part；有 part 时按 mode 显隐 Gain / 动态属性。
+        mPartContentPanel.Children.Add(mPartContent);
+        mPartContentPanel.Children.Add(mPartContentMask);
+        mPartPanel.Content = mPartContentPanel;
+
+        SideBarSection.Attach(mAutomationPanel, "Automation".Tr(TC.Property));
+        mAutomationContent.Children.Add(new Border() { Height = 1, Background = Style.BACK.ToBrush() });
+        mAutomationContent.Children.Add(SideBarSection.CreateInset());
+        mAutomationContent.Children.Add(mAutomationController);
+        mAutomationPanel.Content = mAutomationContent;
+
+        ApplyMode();
+        LoadPresets();
+    }
+
+    void OnPresetButtonClicked()
+    {
+        if (mPresetFlyoutJustClosed) return;   // 再次点击恰逢 light-dismiss 刚关 → 不重开（toggle）
+        LoadPresets();   // 打开列表前重扫磁盘：手工放进 Presets 文件夹的 preset 文件（转发共享）免重启即现
+        PopulatePresetMenu();
+        mPresetFlyout.ShowAt(mPresetButton);
+    }
+
+    // 每次打开重建：顶部「None」（恢复默认）+ 分隔线 + 各 preset（点击应用并记为选中、右侧 ✕ 删除）。
+    // 删除走二次确认（preset 比会话贵重，保留谨慎，不跟 script 的即时删一刀切）。
+    void PopulatePresetMenu()
+    {
+        // 宽度对齐触发钮（Flyout 已 BottomEdgeAlignedLeft 左对齐）：扣掉 agent-menu presenter 的内边距(4)+描边(1)×2，
+        // 使 presenter 外框正好等于钮宽（否则左对齐后右侧多出这一圈）。
+        var stack = new StackPanel() { Orientation = Orientation.Vertical, Width = Math.Max(0, mPresetButton.Bounds.Width - 10) };
+        stack.Children.Add(FlyoutMenuRow.Build(NonePresetOption.Tr(TC.Property), null, () => ApplySelection(null), null, mPresetFlyout));
+
+        if (mPresets.Count > 0)
+            stack.Children.Add(new Border() { Height = 1, Margin = new(8, 4), Background = Style.LIGHT_WHITE.Opacity(0.15).ToBrush() });
+        foreach (var preset in mPresets)
+        {
+            var name = preset.Name;
+            stack.Children.Add(FlyoutMenuRow.Build(name, name,
+                () => ApplySelection(name),
+                () => { mPresetFlyout.Hide(); _ = DeletePreset(name); }, mPresetFlyout));
+        }
+
+        mPresetFlyout.Content = stack;
+    }
+
+    // 点行：应用到所有目标 part（None = 恢复默认）并建立运行期关联（None = 解除关联）。
+    void ApplySelection(string? presetName)
+    {
+        ApplyPresetToAll(presetName);
+        foreach (var part in mParts)
+            Associate(part, presetName);
+        RefreshPresetLabel();
+    }
+
+    void OnPresetMoreButtonClicked()
+    {
+        var menu = new ContextMenu();
+        var hasPart = mPart != null;
+        var hasSelection = mPart != null && AssociationOf(mPart) != null;
+
+        {
+            var menuItem = new MenuItem().SetName("Save As".Tr(TC.Menu)).SetAction(async () => await OnSaveAsPresetClicked());
+            menuItem.IsEnabled = hasPart;
+            menu.Items.Add(menuItem);
+        }
+        {
+            var menuItem = new MenuItem().SetName("Save".Tr(TC.Property)).SetAction(async () => await OnSavePresetClicked());
+            menuItem.IsEnabled = hasPart && hasSelection;
+            menu.Items.Add(menuItem);
+        }
+        {
+            var menuItem = new MenuItem().SetName("Rename".Tr(TC.Menu)).SetAction(async () => await OnRenamePresetClicked());
+            menuItem.IsEnabled = hasSelection;
+            menu.Items.Add(menuItem);
+        }
+
+        mPresetMoreButton.OpenContextMenu(menu);
+    }
+
+    // 焦点感知下发的目标 part 集（单/多/空）。单 part 字段 mPart 供单 part 专属操作（preset 的保存/改名）使用。
+    public void SetParts(IReadOnlyList<IMidiPart> parts, PartPanelSource source)
+    {
+        s.DisposeAll();
+
+        mParts = parts;
+        mSource = source;
+        mPart = parts.Count == 1 ? parts[0] : null;
+
+        foreach (var part in mParts)
+        {
+            part.SoundSource.Modified.Subscribe(OnConfigChnaged, s);
+            // part 属性 commit（结果态）→ 重算动态属性面板（自身联动）。
+            part.Properties.Modified.Subscribe(OnPartPropertiesModified, s);
+            // 插件宣告 part 级声明失效 → 同一条重算路径（note 级失效不向上级联，不刷本面板）。
+            part.DeclarationsInvalidated.Subscribe(OnDeclarationsInvalidated, s);
+            // 重命名 → 刷新大标题。
+            part.Name.Modified.Subscribe(RaiseTitleChanged, s);
+        }
+
+        Setup();
+        RaiseTitleChanged();
+    }
+
+    void Setup()
+    {
+        ApplyMode();
+
+        // Voice 必定展示（混引擎自行退化为全引擎列表 + (Multiple)）；Automation 仅单选或同引擎多选才合并展示。
+        mPartVoiceController.SetParts(mParts);
+        mAutomationController.SetParts(ShowsMerged() ? mParts : Array.Empty<IMidiPart>());
+
+        // Gain：单/多/空统一合并绑定（空 → 滑块 Invalid）。
+        mPartFixedController.SetParts(mParts);
+
+        // 动态属性：单选或同引擎多选才求 config 合并展示，否则清空。
+        RefreshPartController();
+
+        // 下拉钮文字 = 当前目标 part 的运行期 preset 关联（切 part 即跟随）。
+        RefreshPresetLabel();
+    }
+
+    // 按目标 part 集决定各栏显隐（见类注释的多选语义）。
+    void ApplyMode()
+    {
+        bool merged = ShowsMerged();   // 单选或同引擎多选：动态属性 + Automation 合并展示
+        bool empty = mParts.Count == 0;
+
+        mPresetPanel.IsVisible = !empty;       // Preset：单/多选均可（Apply 扇出到全部，含统一混源音源）
+        mVoicePanel.IsVisible = !empty;        // Voice：必定显示（混引擎也合并显示 (Multiple)，菜单退化为全引擎列表）
+        mAutomationPanel.IsVisible = merged;
+
+        mPartFixedController.IsVisible = !empty;        // Gain：>=1 即显（含混源公共属性）
+        mPartPropertiesController.IsVisible = merged;   // 动态属性：单选或同引擎多选
+        mPartContentMask.IsVisible = empty;
+    }
+
+    // 是否合并展示引擎相关栏（动态属性 / Automation）：单选，或同引擎多选。混源多选 / 空选为否。
+    bool ShowsMerged() => mParts.Count == 1 || (mParts.Count > 1 && AllSameEngine());
+
+    bool AllSameEngine()
+    {
+        if (mParts.Count == 0)
+            return false;
+        var kind = mParts[0].SoundSource.Kind;
+        var type = mParts[0].SoundSource.Type;
+        for (int i = 1; i < mParts.Count; i++)
+            if (mParts[i].SoundSource.Kind != kind || mParts[i].SoundSource.Type != type)
+                return false;
+        return true;
+    }
+
+    // part 值 commit：动态属性面板按当前值重算（数据对象不变，走 Reconcile）。
+    void OnPartPropertiesModified()
+    {
+        if (mParts.Count == 0)
+            return;
+
+        ReconcilePartController();
+    }
+
+    void OnDeclarationsInvalidated(DeclarationInvalidation invalidation)
+    {
+        if (invalidation.Part)
+            OnPartPropertiesModified();
+    }
+
+    // ---- 条件属性面板：config = f(context)，按当前值重算并 keyed-diff 到控件树 ----
+    // part config 依赖各 part 自身值（多选传多 part context，由引擎合并）。
+
+    void RefreshPartController()
+    {
+        if (!ShowsMerged())
+        {
+            mPartPropertiesController.ResetConfig();
+            SyncGainTrailing();
+            return;
+        }
+
+        var data = mParts.Count == 1
+            ? (IDataPropertyObject)mParts[0].Properties
+            : new MultipleDataPropertyObject(mParts.Select(part => part.Properties).ToList());
+        // 按钮作用域 = 选中的这批 part：重选同一批时认得出执行中的按钮（见 ButtonRoot）。
+        mPartPropertiesController.ButtonScope = "part/" + string.Join(",", mParts.Select(part => part.RuntimeId));
+        // 折叠记忆按「片段面板 + 声源引擎」记（同引擎多选才走到这里，取首个即可）。
+        mPartPropertiesController.CollapseScope = PartCollapseScope(mParts[0]);
+        mPartPropertiesController.SetConfig(mParts[0].SoundSource.GetPartPropertyConfig(BuildPartContext()), data);
+        SyncGainTrailing();
+    }
+
+    // 增益与声源的片段属性同在「属性」分组：声源没有片段属性时增益就是分组末项。
+    void SyncGainTrailing() => mPartFixedController.IsTrailing = mPartPropertiesController.IsEmpty;
+
+    public static string PartCollapseScope(IMidiPart part) => "part:" + part.SoundSource.Kind + ":" + part.SoundSource.Type;
+
+    // 重算 defer 到下一 UI 调度：属性 commit 可能发生在控件自身事件回调链中（如 ComboBox 的 SelectionChanged），
+    // 同步重算会重入修改控件集合——Avalonia 的 ComboBox 在其 SelectionChanged 处理中 Clear/重填 Items 会抛 IndexOutOfRange。
+    // 推迟到当前事件链完全返回后再 reconcile；pending 标志合并一拍内的多次触发。
+    void ReconcilePartController()
+    {
+        if (mPartReconcilePending)
+            return;
+        mPartReconcilePending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            mPartReconcilePending = false;
+            if (!ShowsMerged())
+                return;
+            mPartPropertiesController.Reconcile(mParts[0].SoundSource.GetPartPropertyConfig(BuildPartContext()));
+            SyncGainTrailing();
+        });
+    }
+
+    // 声明面活视图壳（引擎无关、调用级）：part 面板各 part → 一个 PartContext，组成 part 列表
+    //（宿主不替插件合并，插件按需 .Merge()）。复用数据层 PartContext（TuneLab.Data）。
+    PartPropertyContext BuildPartContext()
+        => new(mParts.Select(part => new PartContext(part)).ToList());
+
+    // 任一 part 音源变化（换音源 → 引擎/门控/config 可能变）：整体按当前目标重建。
+    void OnConfigChnaged()
+    {
+        Setup();
+    }
+
+    async Task OnSaveAsPresetClicked()
+    {
+        if (mPart == null)
+            return;
+
+        LoadPresets();   // 重名判定基于磁盘现状（用户可能刚在资源管理器里增删过文件）
+        var presetName = await RequestPresetNameAsync();
+        if (presetName == null)
+            return;
+
+        var existingPreset = mPresets.FirstOrDefault(preset => preset.Name.Equals(presetName, StringComparison.OrdinalIgnoreCase));
+        if (existingPreset != null)
+        {
+            var shouldOverwrite = await ConfirmOverwriteAsync(existingPreset.Name);
+            if (!shouldOverwrite)
+                return;
+
+            presetName = existingPreset.Name;
+        }
+
+        SavePreset(presetName);
+        Associate(mPart, presetName);   // Save As 建立运行期关联（后续 Save 直接回写它）
+        RefreshPresetLabel();
+    }
+
+    async Task OnRenamePresetClicked()
+    {
+        var selectedPresetName = mPart != null ? AssociationOf(mPart) : null;
+        if (selectedPresetName == null)
+            return;
+
+        LoadPresets();   // 同 Save As：重名判定基于磁盘现状
+        var presetName = await RequestPresetNameAsync(selectedPresetName);
+        if (presetName == null || presetName.Equals(selectedPresetName, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var existingPreset = mPresets.FirstOrDefault(preset => preset.Name.Equals(presetName, StringComparison.OrdinalIgnoreCase));
+        if (existingPreset != null)
+        {
+            var shouldOverwrite = await ConfirmOverwriteAsync(existingPreset.Name);
+            if (!shouldOverwrite)
+                return;
+
+            presetName = existingPreset.Name;
+        }
+
+        RenamePreset(selectedPresetName, presetName);
+    }
+
+    async Task OnSavePresetClicked()
+    {
+        if (mPart == null)
+            return;
+
+        var selectedPresetName = AssociationOf(mPart);
+        if (selectedPresetName == null)
+            return;
+
+        if (!await ConfirmOverwriteAsync(selectedPresetName))
+            return;
+
+        SavePreset(selectedPresetName);
+    }
+
+    // 应用 preset / 恢复默认：名字落到已载入的那一条，怎么用在 part 上归 PartPresets（与命令面共用同一份，
+    // 见那里的说明）。None = 恢复默认；名字对不上（列表与磁盘之间被人动过）就什么都不做。
+    void ApplyPresetToAll(string? presetName)
+    {
+        PartPreset? preset = null;
+        if (presetName != null)
+        {
+            preset = mPresets.FirstOrDefault(item => item.Name.Equals(presetName, StringComparison.OrdinalIgnoreCase));
+            if (preset == null)
+                return;
+        }
+        PartPresets.Apply(mParts, preset);
+    }
+
+    // 删除指定 preset（行内 ✕ 触发，先二次确认）；若删的是当前选中项，选中回落 None。
+    async Task DeletePreset(string presetName)
+    {
+        if (!await ConfirmDeleteAsync(presetName))
+            return;
+
+        try
+        {
+            PresetConfigManager.DeletePreset(presetName);
+            RemapAssociations(presetName, null);   // 删除：指向它的运行期关联一并解除
+            LoadPresets();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Failed to delete preset: " + ex);
+            _ = mPresetPanel.ShowMessage("Error".Tr(TC.Dialog), "Failed to delete preset: \n" + ex.Message);
+        }
+    }
+
+    async Task<bool> ConfirmOverwriteAsync(string presetName)
+    {
+        return await ConfirmAsync(string.Format("Overwrite preset \"{0}\"?".Tr(TC.Property), presetName), "Save".Tr(TC.Property));
+    }
+
+    async Task<bool> ConfirmDeleteAsync(string presetName)
+    {
+        return await ConfirmAsync(string.Format("Delete preset \"{0}\"?".Tr(TC.Property), presetName), "Delete".Tr(TC.Property));
+    }
+
+    async Task<bool> ConfirmAsync(string message, string confirmText)
+    {
+        var dialog = new Dialog();
+        dialog.SetTitle("Tips".Tr(TC.Dialog));
+        dialog.SetMessage(message);
+
+        bool confirmed = false;
+        dialog.AddButton("Cancel".Tr(TC.Dialog), ButtonType.Normal);
+        var confirmButton = dialog.AddButton(confirmText, ButtonType.Primary);
+        confirmButton.Pressed += () => confirmed = true;
+        dialog.Topmost = true;
+        await dialog.ShowDialog(mPresetPanel.Window());
+        return confirmed;
+    }
+
+    async Task<string?> RequestPresetNameAsync(string initialName = "")
+    {
+        var dialog = new NameInputDialog("Preset Name".Tr(TC.Property), initialName);
+        var presetName = await dialog.ShowDialog<string?>(mPresetPanel.Window());
+        presetName = presetName?.Trim();
+        if (string.IsNullOrWhiteSpace(presetName))
+            return null;
+
+        if (presetName.Equals(NonePresetOption, StringComparison.OrdinalIgnoreCase))
+        {
+            await mPresetPanel.ShowMessage("Error".Tr(TC.Dialog), "\"None\" is reserved.");
+            return null;
+        }
+
+        // 文件名即 preset 名：非法文件名当场拦下（存储层同规则兜底）。
+        var nameError = PresetConfigManager.GetPresetNameError(presetName);
+        if (nameError != null)
+        {
+            await mPresetPanel.ShowMessage("Error".Tr(TC.Dialog), nameError);
+            return null;
+        }
+
+        return presetName;
+    }
+
+    void SavePreset(string presetName)
+    {
+        try
+        {
+            PresetConfigManager.SavePreset(BuildPreset(presetName));
+            LoadPresets();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Failed to save preset: " + ex);
+            _ = mPresetPanel.ShowMessage("Error".Tr(TC.Dialog), "Failed to save preset: \n" + ex.Message);
+        }
+    }
+
+    void RenamePreset(string oldPresetName, string newPresetName)
+    {
+        try
+        {
+            PresetConfigManager.RenamePreset(oldPresetName, newPresetName);
+            RemapAssociations(oldPresetName, newPresetName);   // 关联跟随改名
+            LoadPresets();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Failed to rename preset: " + ex);
+            _ = mPresetPanel.ShowMessage("Error".Tr(TC.Dialog), "Failed to rename preset: \n" + ex.Message);
+        }
+    }
+
+    PartPreset BuildPreset(string presetName)
+    {
+        if (mPart == null)
+            throw new InvalidOperationException("Part is null.");
+
+        return PartPresets.Capture(mPart, presetName);
+    }
+
+    // 重载 preset 列表（下拉每次打开时按 mPresets 重建）+ 刷新钮文字。
+    void LoadPresets()
+    {
+        mPresets = PresetConfigManager.LoadPresets();
+        RefreshPresetLabel();
+    }
+
+    // ---- part↔preset 运行期关联（弱键、会话内有效、不进工程、part 删除自动回收）----
+    string? AssociationOf(IMidiPart part) => mPresetAssociations.TryGetValue(part, out var name) ? name : null;
+
+    void Associate(IMidiPart part, string? presetName)
+    {
+        if (string.IsNullOrWhiteSpace(presetName))
+            mPresetAssociations.Remove(part);
+        else
+            mPresetAssociations.AddOrUpdate(part, presetName);
+    }
+
+    // 改名/删除后批量重映射关联（newName=null 表示删除该名的所有关联）。
+    void RemapAssociations(string oldName, string? newName)
+    {
+        var affected = new List<IMidiPart>();
+        foreach (var kvp in mPresetAssociations)
+            if (kvp.Value.Equals(oldName, StringComparison.OrdinalIgnoreCase))
+                affected.Add(kvp.Key);
+        foreach (var part in affected)
+            Associate(part, newName);
+    }
+
+    // 下拉钮文字 = 当前目标 part 的关联（全等显之、混选不一致显 (Multiple)、无 part/无关联显 None）。
+    void RefreshPresetLabel()
+    {
+        string? common = null;
+        bool first = true, mixed = false;
+        foreach (var part in mParts)
+        {
+            var a = AssociationOf(part);
+            if (first) { common = a; first = false; }
+            else if (a != common) { mixed = true; break; }
+        }
+        string text = mixed ? "(Multiple)" : (common ?? NonePresetOption.Tr(TC.Property));
+        mPresetLabel.Item = new TextItem() { Text = text + "  ▾", FontSize = 12 };
+    }
+
+    void RaiseTitleChanged()
+    {
+        Title = ComputeTitle();
+        TitleChanged?.Invoke();
+    }
+
+    string ComputeTitle() => mParts.Count == 0 ? "Part".Tr(TC.Property) : TitleOf(mParts, mSource);
+
+    // 大标题（非空目标）：单个 → "Editing/Selected: 名字"（来源区分当前 part vs 编排区选中）；多选 → "Selected: N parts"。
+    // 效果器面板看的是同一批 part，标题同口径（见 EffectsSideBarContentProvider）。
+    public static string TitleOf(IReadOnlyList<IMidiPart> parts, PartPanelSource source)
+    {
+        if (parts.Count == 1)
+            return string.Format((source == PartPanelSource.Selected ? "Selected: {0}" : "Editing: {0}").Tr(TC.Property), parts[0].Name.Value);
+        return string.Format("Selected: {0} parts".Tr(TC.Property), parts.Count);
+    }
+
+    // 满宽 INTERFACE 底（与其它栏一致——它们的 INTERFACE 底来自控件自身）；内容缩进由行 Margin(24,12) 提供。
+    readonly StackPanel mPresetContent = new() { Orientation = Orientation.Vertical, Background = Style.INTERFACE.ToBrush() };
+    readonly StackPanel mAutomationContent = new() { Orientation = Orientation.Vertical };
+    readonly StackPanel mVoiceContent = new() { Orientation = Orientation.Vertical };
+    readonly StackPanel mPartContent = new() { Orientation = Orientation.Vertical };
+    readonly CollapsiblePanel mPresetPanel = new() { Orientation = Orientation.Vertical };
+    readonly CollapsiblePanel mAutomationPanel = new() { Orientation = Orientation.Vertical };
+    readonly CollapsiblePanel mPartPanel = new() { Orientation = Orientation.Vertical };
+    readonly CollapsiblePanel mVoicePanel = new() { Orientation = Orientation.Vertical };
+    readonly PartVoiceController mPartVoiceController = new();
+    readonly LayerPanel mPartContentPanel = new();
+    readonly Border mPartContentMask = new() { Background = Colors.Black.Opacity(0.3).ToBrush() };
+
+    readonly TuneLab.GUI.Components.Button mPresetButton;
+    readonly ButtonContent mPresetLabel;
+    readonly Flyout mPresetFlyout;
+    bool mPresetFlyoutJustClosed;
+    // part↔preset 运行期关联（弱键、会话内）：apply/saveAs 建立，None/删除解除；切 part 跟随、重启自然丢、不进工程文件。
+    readonly ConditionalWeakTable<IMidiPart, string> mPresetAssociations = new();
+    readonly TuneLab.GUI.Components.Button mPresetMoreButton;
+    readonly AutomationDefaultsController mAutomationController = new();
+    readonly MidiPartFixedController mPartFixedController = new();
+    readonly PropertyObjectController mPartPropertiesController = new();
+
+    const string NonePresetOption = "None";
+    IReadOnlyList<IMidiPart> mParts = [];
+    PartPanelSource mSource = PartPanelSource.Current;
+    IMidiPart? mPart = null;   // 单选时 = 唯一 part，供单 part 专属操作（preset 的保存/改名）使用；多/空选为 null
+    List<PartPreset> mPresets = [];
+    bool mPartReconcilePending = false;
+    readonly DisposableManager s = new();
+}

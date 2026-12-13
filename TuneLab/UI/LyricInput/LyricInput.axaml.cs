@@ -3,6 +3,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using System.Collections.Generic;
 using System.Linq;
+using TuneLab.Configs;
 using TuneLab.Data;
 using TuneLab.GUI;
 using TuneLab.GUI.Components;
@@ -36,17 +37,20 @@ internal partial class LyricInput : Window
 
         WindowControl.Children.Add(closeButton);
 
+        var titleBar = this.FindControl<Grid>("TitleBar") ?? throw new System.InvalidOperationException("TitleBar not found");
+        bool UseSystemTitle = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
+	    if(UseSystemTitle){
+		    titleBar.Height = 0;
+		    Height -= 40;
+	    }
+
         Content.Background = Style.INTERFACE.ToBrush();
 
-        mLyricInputBox = new TextInput();
-        mLyricInputBox.AcceptsReturn = true;
+        mLyricInputBox = new MultilineTextInput() { EnterCommits = false };   // 歌词逐行录入：Enter 换行（全应用唯一的例外）
         mLyricInputBox.Width = 432;
         mLyricInputBox.Height = 168;
         mLyricInputBox.Background = Style.BACK.ToBrush();
-        mLyricInputBox.Padding = new(8, 8);
-        mLyricInputBox.VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Top;
         mLyricInputBox.Foreground = Style.WHITE.ToBrush();
-        mLyricInputBox.TextWrapping = TextWrapping.Wrap;
         TextareaBox.Children.Add(mLyricInputBox);
 
         var SkipTenutoLabelPanel = new StackPanel();
@@ -87,7 +91,8 @@ internal partial class LyricInput : Window
             return;
 
         var lyricResults = LyricUtils.Split(mLyricInputBox.Text);
-        var notes = mSkipTenutoCheckBox.IsChecked ? mNotes.Where(note => note.Lyric.Value != "-") : mNotes;
+        // 录词跳过按编辑器 "-" 记号（录入便利，与右侧歌词串里的 "-" 同一约定），不走插件判定。
+        var notes = mSkipTenutoCheckBox.IsChecked ? mNotes.Where(note => !note.IsEditorContinuationLyric()) : mNotes;
         using var enumerator = (mSkipTenutoCheckBox.IsChecked ? lyricResults.Where(lyricResult => lyricResult.Lyric != "-") : lyricResults).GetEnumerator();
         foreach (var note in notes)
         {
@@ -99,7 +104,10 @@ internal partial class LyricInput : Window
             if (current.Lyric == "-")
                 continue;
 
-            note.Pronunciation.Set(current.Pronunciation);
+            // 编辑器层 G2P 关闭时不写发音覆盖（Lyric.Set 已清空它），原文直达引擎。
+            // 开启时才用 Split 的批量转换结果覆盖——它带上下文，比 Lyric.Set 里的单字首选更准。
+            if (Settings.AutoGeneratePronunciation.Value)
+                note.Pronunciation.Set(current.Pronunciation);
         }
 
         mNotes.First().Commit();
@@ -108,6 +116,6 @@ internal partial class LyricInput : Window
 
     IReadOnlyCollection<INote>? mNotes = null;
 
-    readonly TextInput mLyricInputBox;
+    readonly MultilineTextInput mLyricInputBox;
     readonly CheckBox mSkipTenutoCheckBox;
 }

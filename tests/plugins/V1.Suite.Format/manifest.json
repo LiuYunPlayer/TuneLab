@@ -1,0 +1,34 @@
+{
+  "id": "com.tunelab.test.v1suite",
+  "name": "V1 Test Suite",
+  "version": "1.0.0",
+  "author": "TuneLab Tests",
+  "description": "一包多插件：format + voice 共享 V1.Suite.Common.dll（只分发一份、同 ALC 只加载一份）。",
+  "sdk-version": "1.2",
+  "extensions": [
+    {
+      "type": "format",
+      "import-suffixes": ["tlsuite"],
+      "name": "Suite Format (Import)",
+      "introduction": "Introduction.Format.md",
+      "class": "TuneLab.TestPlugins.Suite.Format.SuiteImportFormat",
+      "assembly": "V1.Suite.Format.dll"
+    },
+    {
+      "type": "format",
+      "export-suffixes": ["tlsuite"],
+      "name": "Suite Format (Export)",
+      "introduction": "Introduction.Format.md",
+      "class": "TuneLab.TestPlugins.Suite.Format.SuiteExportFormat",
+      "assembly": "V1.Suite.Format.dll"
+    },
+    {
+      "type": "voice",
+      "engine": "TLSuiteVoice",
+      "name": "Suite Voice",
+      "introduction": "Introduction.Voice.md",
+      "class": "TuneLab.TestPlugins.Suite.Voice.SuiteVoiceEngine",
+      "assembly": "V1.Suite.Voice.dll"
+    }
+  ]
+}

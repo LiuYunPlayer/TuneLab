@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using DynamicData;
 using System;
 using System.Collections.Generic;
@@ -8,9 +8,12 @@ using System.Threading.Tasks;
 using TuneLab.GUI.Components;
 using TuneLab.Data;
 using TuneLab.Utils;
-using TuneLab.Extensions.Voices;
-using TuneLab.Base.Utils;
+using TuneLab.SDK;
+using TuneLab.Foundation;
 using Avalonia.Media;
+using TuneLab.GUI.Input;
+
+using Point = Avalonia.Point;
 
 namespace TuneLab.UI;
 
@@ -45,7 +48,7 @@ internal partial class PianoScrollView
             double x = PianoScrollView.TickAxis.Tick2X(Note.GlobalStartPos());
             double left = x - 4;
             double right = x + 4;
-            var last = Note.Last;
+            var last = Note.Previous;
             if (last != null && last.Pitch.Value == Note.Pitch.Value)
             {
                 double lastX = PianoScrollView.TickAxis.Tick2X(last.GlobalEndPos());
@@ -79,7 +82,7 @@ internal partial class PianoScrollView
         public override bool Raycast(Point point)
         {
             double left = PianoScrollView.TickAxis.Tick2X(Note.GlobalStartPos());
-            double width = new FormattedText(Note.FinalPronunciation() ?? string.Empty, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Typeface.Default, 12, null).Width + 16;
+            double width = new FormattedText(Note.FinalPronunciation() ?? string.Empty, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight, AppFont.Typeface, 12, null).Width + 16;
             double bottom = PianoScrollView.PitchAxis.Pitch2Y(Note.Pitch.Value + 1);
             double top = bottom - 28;
             return new Rect(left, top, width, bottom - top).Contains(point);
@@ -126,7 +129,7 @@ internal partial class PianoScrollView
 
         public double Pitch()
         {
-            return PianoScrollView.Part == null ? double.NaN : PianoScrollView.Part.Pitch.GetValue(Vibrato.Pos + Vibrato.Dur / 2) + 0.5;
+            return PianoScrollView.Part == null ? double.NaN : PianoScrollView.Part.GetEffectivePitchValue(Vibrato.Pos + Vibrato.Dur / 2) + 0.5;
         }
     }
 
@@ -150,7 +153,7 @@ internal partial class PianoScrollView
         {
             double left = PianoScrollView.TickAxis.Tick2X(Vibrato.GlobalStartPos());
             double right = PianoScrollView.TickAxis.Tick2X(Vibrato.GlobalEndPos());
-            double pitch = PianoScrollView.Part == null ? double.NaN : PianoScrollView.Part.Pitch.GetValue(Vibrato.Pos + Vibrato.Dur / 2);
+            double pitch = PianoScrollView.Part == null ? double.NaN : PianoScrollView.Part.GetEffectivePitchValue(Vibrato.Pos + Vibrato.Dur / 2);
             if (double.IsNaN(pitch))
                 return false;
 
@@ -297,14 +300,15 @@ internal partial class PianoScrollView
 
     class PreviewAnchorGroupItem(PianoScrollView pianoScrollView) : PianoScrollViewItem(pianoScrollView)
     {
-        public required IPiecewiseCurve PiecewiseCurve { get; set; }
+        public required IPiecewiseAutomation PiecewiseAutomation { get; set; }
+        public Action<MouseDownEventArgs, bool>? OnDown { get; set; } = null;
 
         public override void Render(DrawingContext context)
         {
             if (PianoScrollView.Part == null)
                 return;
 
-            PianoScrollView.DrawPitch(context, 0, PianoScrollView.Bounds.Width, PiecewiseCurve.GetValues, Colors.White, 1);
+            PianoScrollView.DrawPitch(context, 0, PianoScrollView.Bounds.Width, PiecewiseAutomation.GetValues, Colors.White, 1);
         }
     }
 
@@ -316,23 +320,8 @@ internal partial class PianoScrollView
         }
     }
 
-    class WaveformNoteResizeItem(PianoScrollView pianoScrollView) : PianoScrollViewItem(pianoScrollView)
-    {
-        public INote? Left;
-        public INote? Right;
-
-        public override bool Raycast(Point point)
-        {
-            if (Left == null && Right == null)
-                return false;
-
-            double center = (PianoScrollView.WaveformTop + PianoScrollView.WaveformBottom) / 2;
-            double pos = Left == null ? Right!.GlobalStartPos() : Left.GlobalEndPos();
-            double x = PianoScrollView.TickAxis.Tick2X(pos);
-            return point.Y >= center - 12 && point.Y <= center + 12 && point.X >= x - 8 && point.X <= x + 8;
-        }
-    }
-
+    // 波形带上下分层（仅 voice 有这些热区）：上半区 = note 边界操作、下半区 = 音素边界操作。**上下完全解耦**：
+    // 音素柄只占下半区、note 杆只占上半区，即便音素边界恰落在音符头也各自独立、互不合并、互不遮挡。
     class WaveformPhonemeResizeItem(PianoScrollView pianoScrollView) : PianoScrollViewItem(pianoScrollView)
     {
         public required INote Note;
@@ -340,18 +329,67 @@ internal partial class PianoScrollView
 
         public override bool Raycast(Point point)
         {
-            IReadOnlyList<SynthesizedPhoneme>? phonemes = ((ISynthesisNote)Note).Phonemes;
-            if (phonemes.IsEmpty())
-                phonemes = Note.SynthesizedPhonemes;
-
-            if (phonemes == null || phonemes.IsEmpty() || PhonemeIndex > phonemes.Count)
+            var phonemes = Note.DisplayPhonemes;
+            if (phonemes.IsEmpty() || PhonemeIndex > phonemes.Count)
                 return false;
 
-            double center = (PianoScrollView.WaveformTop + PianoScrollView.WaveformBottom) / 2;
             double time = phonemes.Count == PhonemeIndex ? phonemes.ConstLast().EndTime : phonemes[PhonemeIndex].StartTime;
             double pos = Note.Part.TempoManager.GetTick(time);
             double x = PianoScrollView.TickAxis.Tick2X(pos);
-            return point.Y >= center - 12 && point.Y <= center + 12 && point.X >= x - 8 && point.X <= x + 8;
+            return point.Y >= PianoScrollView.WaveformCenterY && point.Y <= PianoScrollView.WaveformBottom && point.X >= x - 8 && point.X <= x + 8;
+        }
+    }
+
+    // note 头缩放热区：**只占上半区**（上下完全解耦——下半区一律留给音素柄，即便音素边界恰落在音符头也不越界抢它）。
+    class WaveformNoteStartResizeItem(PianoScrollView pianoScrollView) : PianoScrollViewItem(pianoScrollView)
+    {
+        public required INote Note;
+
+        public override bool Raycast(Point point)
+        {
+            double x = PianoScrollView.TickAxis.Tick2X(Note.GlobalStartPos());
+            return point.Y >= PianoScrollView.WaveformTop && point.Y <= PianoScrollView.WaveformCenterY && point.X >= x - 8 && point.X <= x + 8;
+        }
+    }
+
+    class WaveformNoteEndResizeItem(PianoScrollView pianoScrollView) : PianoScrollViewItem(pianoScrollView)
+    {
+        public required INote Note;
+
+        public override bool Raycast(Point point)
+        {
+            double x = PianoScrollView.TickAxis.Tick2X(Note.GlobalEndPos());
+            double bottom = ReachesPhonemeLane() ? PianoScrollView.WaveformBottom : PianoScrollView.WaveformCenterY;
+            return point.Y >= PianoScrollView.WaveformTop && point.Y <= bottom && point.X >= x - 8 && point.X <= x + 8;
+        }
+
+        // 尾杆的下探判定与头杆不同：自己有显示音素之外，作为被铺**乘客**时若沿相接链回溯存在有显示音素的
+        // note，其元音正铺到本 note 尾（FillEnd 对齐有效末）——下半区在此画的正是那条末线（见 DrawWaveform
+        // 的 endOwner），故也全带高可拖。回溯与绘制同判据：只跨乘客，落到非乘客的空 note（引擎明确答"无音素"
+        // / 尚待合成）即断——没有谁的元音铺过它，下半区也就没有属于它的末线。
+        bool ReachesPhonemeLane()
+        {
+            if (!Note.DisplayPhonemes.IsEmpty())
+                return true;
+
+            if (!Note.IsEffectiveContinuation())
+                return false;
+
+            var cur = Note;
+            while (true)
+            {
+                var prev = cur.Previous;
+                if (prev == null || prev.EndPos() < cur.StartPos() - 1e-6)
+                    return false;
+
+                if (!prev.DisplayPhonemes.IsEmpty())
+                    return true;
+
+                if (!prev.IsEffectiveContinuation())
+                    return false;
+
+                cur = prev;
+            }
         }
     }
 }

@@ -4,13 +4,12 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using TuneLab.Audio;
-using TuneLab.Base.Data;
-using TuneLab.Base.Science;
-using TuneLab.Extensions.Formats.DataInfo;
+using TuneLab.Foundation;
+using TuneLab.SDK;
 
 namespace TuneLab.Data;
 
-internal interface ITrack : IDataObject<TrackInfo>, IAudioTrack
+internal interface ITrack : IDataObject<TrackInfo>, IAudioTrack, ISelectable
 {
     IProject Project { get; }
     ITempoManager TempoManager { get; }
@@ -22,10 +21,14 @@ internal interface ITrack : IDataObject<TrackInfo>, IAudioTrack
     IDataProperty<double> Gain { get; }
     new IDataProperty<double> Pan { get; }
     IDataProperty<string> Color { get; }
+    bool ExportEnabled { get; set; }
+    int ExportChannels { get; set; }
     IReadOnlyDataObjectLinkedList<IPart> Parts { get; }
 
     void InsertPart(IPart part);
     bool RemovePart(IPart part);
+    // 同轨内重排（改 pos/dur）：摘除→跑 mutate→按新键重插。跨轨迁移属换父，走 RemovePart/InsertPart。
+    void MovePart(IPart part, Action mutate);
     MidiPart CreatePart(MidiPartInfo info);
     AudioPart CreatePart(AudioPartInfo info);
     Part CreatePart(PartInfo info);

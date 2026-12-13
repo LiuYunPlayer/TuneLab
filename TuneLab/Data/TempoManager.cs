@@ -1,15 +1,13 @@
 ﻿using System.Collections.Generic;
 using System.Linq;
-using TuneLab.Base.Data;
-using TuneLab.Base.Structures;
-using TuneLab.Base.Science;
-using TuneLab.Extensions.Formats.DataInfo;
-using TuneLab.Base.Utils;
+using TuneLab.Foundation;
+using TuneLab.SDK;
+using TuneLab.Data.Timing;
 using System;
 
 namespace TuneLab.Data;
 
-internal class TempoManager : DataObject, ITempoManager, ITempoCalculatorHelper
+internal class TempoManager : DataObject, ITempoManager
 {
     public IProject Project => mProject;
     public IReadOnlyList<ITempo> Tempos => mTempos;
@@ -22,7 +20,9 @@ internal class TempoManager : DataObject, ITempoManager, ITempoCalculatorHelper
     {
         mTempos = new(this);
         mProject = project;
-        IDataObject<IReadOnlyList<TempoInfo>>.SetInfo(this, tempos);
+        // 任何变更（含 undo/redo 与拖动中间态）都让换算快照失效，下次取用时惰性重建。
+        Modified.AsEverytime().Subscribe((bool _) => mSnapshot = null);
+        SetInfo(tempos);
     }
 
     public int AddTempo(double pos, double bpm)
@@ -49,129 +49,79 @@ internal class TempoManager : DataObject, ITempoManager, ITempoCalculatorHelper
             result = i + 1;
         }
 
-        CorrectStatusFrom(i + 1);
         EndMergeNotify();
         return result;
     }
 
+    // 越界抛而非静默 no-op（与 IProject.RemoveTrackAt 同一条理由）：按下标寻址时"下标非法"是编程错误，
+    // 宽容只会把 bug 藏起来——调用方既无返回值也无异常，无从得知什么都没发生。
     public void RemoveTempoAt(int index)
     {
         if ((uint)index >= Tempos.Count)
-            return;
+            throw new ArgumentOutOfRangeException(nameof(index));
 
-        BeginMergeNotify();
         mTempos.RemoveAt(index);
-        CorrectStatusFrom(index);
-        EndMergeNotify();
     }
 
+    // 越界抛（同 RemoveTempoAt）：与 list[i] = x 一致——按下标写入时"下标非法"是编程错误。
     public void SetBpm(int index, double bpm)
     {
         if ((uint)index >= Tempos.Count)
-            return;
+            throw new ArgumentOutOfRangeException(nameof(index));
 
-        BeginMergeNotify();
         mTempos[index].Bpm.Set(bpm);
-        CorrectStatusFrom(index + 1);
-        EndMergeNotify();
     }
 
-    void CorrectStatusFrom(int index)
-    {
-        if (index <= 0)
-        {
-            mTempos[0].Time = 0;
-            CorrectStatusFrom(1);
-            return;
-        }
+    public double[] GetTimes(IReadOnlyList<double> ticks) => Snapshot.ToSeconds(ticks);
+    public double[] GetTicks(IReadOnlyList<double> times) => Snapshot.ToTicks(times);
+    public double GetTick(double time) => Snapshot.ToTick(time);
+    public double GetTime(double tick) => Snapshot.ToSecond(tick);
 
-        int n = mTempos.Count;
-        for (int i = index; i < n; i++)
-        {
-            var last = mTempos[i - 1];
-            var next = mTempos[i];
-
-            mTempos[i].Time = last.Time + (next.Pos - last.Pos) / last.Coe;
-        }
-    }
-
-    public double[] GetTimes(IReadOnlyList<double> ticks)
-    {
-        return ITempoCalculatorHelperExtension.GetTimes(this, ticks);
-    }
-
-    public double[] GetTicks(IReadOnlyList<double> times)
-    {
-        return ITempoCalculatorHelperExtension.GetTicks(this, times);
-    }
-
-    public double GetTick(double time)
-    {
-        return ITempoCalculatorHelperExtension.GetTick(this, time);
-    }
-
-    public double GetTime(double tick)
-    {
-        return ITempoCalculatorHelperExtension.GetTime(this, tick);
-    }
+    // 快照即换算实现：live 侧用的就是惰性重建的缓存，捕获时直接共享（不可变，零拷贝）。
+    public TempoSnapshot CreateSnapshot() => Snapshot;
 
     public List<TempoInfo> GetInfo()
     {
         return mTempos.GetInfo().ToInfo();
     }
 
-    void IDataObject<List<TempoInfo>>.SetInfo(List<TempoInfo> info)
+    public void SetInfo(List<TempoInfo> info)
     {
         if (info.Count == 0)
             info = [new() { Pos = 0, Bpm = DefaultBpm }];
 
-        IDataObject<IReadOnlyList<TempoInfo>>.SetInfo(mTempos, info.Convert(t => new TempoForTempoManager(t)).ToArray());
-        CorrectStatusFrom(0);
+        using var _ = MergeNotify();
+        mTempos.SetInfo(info.Convert(t => new TempoForTempoManager(t)).ToArray());
     }
 
-    IReadOnlyList<ITempoHelper> ITempoCalculatorHelper.Tempos => mTempos;
+    TempoSnapshot Snapshot => mSnapshot ??= new TempoSnapshot(mTempos.Convert(t => new TempoMark(t.Pos, t.Bpm)), MusicTheory.RESOLUTION);
 
+    TempoSnapshot? mSnapshot;
     readonly DataObjectList<TempoForTempoManager> mTempos;
     readonly IProject mProject;
 
-    class TempoForTempoManager : DataObject, ITempo, ITempoHelper
+    class TempoForTempoManager : DataObject, ITempo
     {
         public DataStruct<double> Pos { get; } = new();
-        public DataStruct<double> Bpm => mBpm;
-        public double Time { get; set; }
-        public double Coe => mBpm.Coe;
-
-        double ITempoHelper.Pos => Pos;
-        double ITempoHelper.Bpm => Bpm;
+        public DataStruct<double> Bpm { get; } = new();
 
         double ITempo.Pos => Pos;
         double ITempo.Bpm => Bpm;
-        BPM mBpm { get; } = new();
 
         public TempoForTempoManager(TempoInfo info)
         {
             Pos.Attach(this);
             Bpm.Attach(this);
-            IDataObject<TempoInfo>.SetInfo(this, info);
+            SetInfo(info);
         }
 
         public TempoInfo GetInfo() => new() { Pos = Pos, Bpm = Bpm };
 
-        void IDataObject<TempoInfo>.SetInfo(TempoInfo info)
+        public void SetInfo(TempoInfo info)
         {
-            IDataObject<TempoInfo>.SetInfo(Pos, info.Pos);
-            IDataObject<TempoInfo>.SetInfo(Bpm, info.Bpm);
-        }
-
-        class BPM : DataStruct<double>
-        {
-            public double Coe { get; private set; }
-
-            protected override void SetInfo(double info)
-            {
-                base.SetInfo(info);
-                Coe = info / 60 * MusicTheory.RESOLUTION;
-            }
+            using var _ = MergeNotify();
+            Pos.SetInfo(info.Pos);
+            Bpm.SetInfo(info.Bpm);
         }
     }
 }

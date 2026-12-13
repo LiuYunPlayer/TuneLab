@@ -25,6 +25,9 @@ jobs:
         contents: write
 
       steps:
+        - name: Checkout
+          uses: actions/checkout@v4
+
         - name: Generate release notes
           id: notes
           uses: RedCrafter07/release-notes-action@v1.0.0
@@ -32,6 +35,28 @@ jobs:
             tag-name: ${{ github.ref }}
             token: ${{ secrets.GITHUB_TOKEN }}
             branch: 'master'
+
+        # 自动生成的正文是 commit message 拼出来的，反引号很容易混进去。而 1.5.10 / 1.6.0
+        # 渲染 Markdown 代码元素会崩溃、老用户一开软件就闪退（见 CIUtils/check-release-notes.py）。
+        # 这份文案没人斟酌过，剥掉代码语法不损语义，所以这里直接净化而不是卡住发版；人手编辑
+        # 正文那条路由 check-release-notes.yml 硬拦。
+        - name: Sanitize release notes
+          id: safe_notes
+          shell: bash
+          env:
+            NOTES: ${{ steps.notes.outputs.release-notes }}
+          run: |
+            python3 -m pip install --quiet markdown-it-py
+            printf '%s\n' "$NOTES" > notes.md
+            python3 CIUtils/check-release-notes.py notes.md --fix > notes.safe.md
+            {
+              echo 'notes<<TUNELAB_NOTES_EOF'
+              cat notes.safe.md
+              # 兜底换行：正文末尾若不带换行，分隔符会被拼到最后一行尾巴上，GitHub 报
+              # "Matching delimiter not found"，整个发版就停在建 release 之前。
+              echo ''
+              echo 'TUNELAB_NOTES_EOF'
+            } >> "$GITHUB_OUTPUT"
 
         - name: Create release
           id: create_release
@@ -41,10 +66,55 @@ jobs:
           with:
             tag_name: ${{ github.ref }}
             release_name: TuneLab ${{ github.ref }}
-            body: ${{ steps.notes.outputs.release-notes }}
+            body: ${{ steps.safe_notes.outputs.notes }}
             draft: false
             prerelease: false
     
+    installer:
+      name: Build Windows installer
+      needs: create-release
+      runs-on: windows-latest
+
+      permissions:
+        contents: write
+
+      steps:
+        - name: Checkout
+          uses: actions/checkout@v4
+          with:
+            fetch-depth: 0
+
+        - name: Install .NET Core
+          uses: actions/setup-dotnet@v4
+          with:
+            dotnet-version: 8.0.x
+
+        - name: Resolve version (strip leading v)
+          id: ver
+          shell: pwsh
+          run: |
+            $v = "${{ github.ref_name }}".TrimStart('v')
+            "version=$v" >> $env:GITHUB_OUTPUT
+
+        - name: Pack installer
+          shell: pwsh
+          run: ./CIUtils/pack-installer.ps1 -Version ${{ steps.ver.outputs.version }}
+
+        # asset_name 是对外契约，不是随手起的名字：更新接口 /api/app/get-update 按
+        # 「TuneLab-Setup-{platform}-v{version}.exe」在 release assets 里找安装器，匹配到才把
+        # installerUrl 发给客户端。改了这里的命名，服务端就匹配不到，应用内的自动更新会**静默**
+        # 退化成「打开下载页让用户手动装」——不报错、不告警，只是功能悄悄没了。
+        # 真要改命名，先同步改服务端的匹配规则。
+        - name: Upload installer to release
+          uses: actions/upload-release-asset@v1
+          env:
+            GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          with:
+            upload_url: ${{ needs.create-release.outputs.upload_url }}
+            asset_path: TuneLab.Setup/bin/installer/TuneLab-Setup-win-x64-v${{ steps.ver.outputs.version }}.exe
+            asset_name: TuneLab-Setup-win-x64-v${{ steps.ver.outputs.version }}.exe
+            asset_content_type: application/octet-stream
+
     release:
       name: Upload release
       needs: [call-build, create-release]

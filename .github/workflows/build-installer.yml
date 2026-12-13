@@ -1,0 +1,54 @@
+name: Build installer
+
+# 手动触发（Actions 页 "Run workflow"）产出 Windows 安装器作为可下载 artifact，
+# 用于在不打 tag / 不建 Release 的情况下验证安装器与打包流程。跑完的 run 可随时删除。
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（留空则用 TuneLab.csproj 的 <Version>）'
+        required: false
+        default: ''
+
+jobs:
+  build:
+    name: Pack installer
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install .NET Core
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "${{ github.event.inputs.version }}"
+          if (-not $v) {
+            $m = [regex]::Match((Get-Content 'TuneLab/TuneLab.csproj' -Raw), '<Version>\s*([^<\s]+)\s*</Version>')
+            if (-not $m.Success) { throw "No <Version> found in TuneLab/TuneLab.csproj" }
+            $v = $m.Groups[1].Value
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Resolved version = $v"
+
+      - name: Pack installer
+        shell: pwsh
+        run: ./CIUtils/pack-installer.ps1 -Version ${{ steps.ver.outputs.version }}
+
+      # artifact 名对齐既有 TuneLab-<runtime>-v<version> 约定：网页下载得到
+      # TuneLab-Setup-win-x64-v<version>.zip（GitHub 对 artifact 一律打成 zip，无法直出裸 exe；
+      # 裸 exe 直下需走 Release 资产，见 upload-release.yml）。
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TuneLab-Setup-win-x64-v${{ steps.ver.outputs.version }}
+          path: TuneLab.Setup/bin/installer/*.exe
+          if-no-files-found: error

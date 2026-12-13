@@ -8,32 +8,39 @@ using Avalonia.Controls.Shapes;
 using DynamicData;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using TuneLab.Base.Properties;
-using TuneLab.Base.Structures;
-using TuneLab.Extensions.Formats.DataInfo;
+using TuneLab.Foundation;
+using TuneLab.SDK;
 using TuneLab.Utils;
-using TuneLab.Base.Utils;
 
 namespace TuneLab.Extensions.Formats.TLP;
 
-[ImportFormat("tlp")]
-[ExportFormat("tlp")]
-internal class TuneLabProject : IImportFormat, IExportFormat
+internal class TuneLabProject : IImportFormat, IExportFormat, INativeProjectFormat
 {
-    const int CURRENT_VERSION = 0;
-    public ProjectInfo Deserialize(Stream streamToRead)
+    // v0 = 唯一发布过的 legacy 1.x（几何存 dur、老音素 startTime/endTime）；v1 = 当前 2.0.0（part 几何锚点 Pos+StartOffset+EndOffset、
+    // 音素结构化双列表 leadingPhonemes/bodyPhonemes + bodyOffset）。2.0.0 未发布，dev 期间的中间 bump 不占发布版本号——折叠回 v1；
+    // legacy 判据几何与音素统一为 version<1（仅 v0）。
+    // internal：part preset 文件（Presets.json）与本格式共用叶子序列化（DataInfoJsonUtils），版本号同号跟随。
+    internal const int CURRENT_VERSION = 1;
+
+    // 通用 musical 入口：走 native 逻辑但只取 musical 段（交换格式不携带 app 私有元数据）。
+    public ProjectInfo Deserialize(Stream streamToRead) => DeserializeNative(streamToRead).Project;
+
+    public NativeProjectFile DeserializeNative(Stream streamToRead)
     {
+        // JSON 格式不存 playhead：editor 段恒默认（与历史行为一致）。export 段从 exportConfig 块填充。
+        var file = new NativeProjectFile();
+        var export = file.Export;
         using (StreamReader reader = new StreamReader(streamToRead, Encoding.UTF8))
         {
             string content = reader.ReadToEnd();
 
-            var projectInfo = new ProjectInfo();
+            var projectInfo = file.Project;
             JObject? project = JsonConvert.DeserializeObject<JObject>(content);
             if (project == null)
                 throw new Exception("Json deserialization failed!");
 
-            var versoin = (int)project["version"];
-            if (versoin > CURRENT_VERSION)
+            var version = (int)project["version"];
+            if (version > CURRENT_VERSION)
                 throw new Exception("Unsupported Version");
 
             var tempos = project["tempos"].ToArray();
@@ -64,7 +71,8 @@ internal class TuneLabProject : IImportFormat, IExportFormat
             var tracks = project["tracks"].ToArray();
             foreach (JObject track in tracks)
             {
-                var trackInfo = new TrackInfo()
+                // native 路径读成宿主内部子类：逐轨导出开关是 app 私有状态，不上 SDK 公共 TrackInfo。
+                var trackInfo = new TuneLab.Data.NativeTrackInfo()
                 {
                     Name = (string)track["name"],
                     Gain = (double)track["gain"],
@@ -79,6 +87,12 @@ internal class TuneLabProject : IImportFormat, IExportFormat
                 if (track.TryGetValue("asRefer", out var asRefer))
                     trackInfo.AsRefer = (bool)asRefer;
 
+                if (track.TryGetValue("exportEnabled", out var exportEnabled))
+                    trackInfo.ExportEnabled = (bool)exportEnabled;
+
+                if (track.TryGetValue("exportChannels", out var exportChannels))
+                    trackInfo.ExportChannels = (int)exportChannels;
+
                 var parts = track["parts"].ToArray();
                 foreach (JObject part in parts)
                 {
@@ -91,8 +105,7 @@ internal class TuneLabProject : IImportFormat, IExportFormat
 
                         midiPartInfo.Gain = (double?)part["gain"] ?? 0;
                         midiPartInfo.Properties = FromJson(part["properties"]);
-                        midiPartInfo.Voice.Type = (string)part["voice"]["type"];
-                        midiPartInfo.Voice.ID = (string)part["voice"]["id"];
+                        midiPartInfo.SoundSource = DataInfoJsonUtils.ToSoundSourceInfo(part["voice"]);
 
                         var notes = part["notes"].ToArray();
                         foreach (JObject note in notes)
@@ -104,22 +117,41 @@ internal class TuneLabProject : IImportFormat, IExportFormat
                                 Pitch = (int)note["pitch"],
                                 Lyric = (string)note["lyric"],
                                 Pronunciation = (string)note["pronunciation"],
-                                Properties = FromJson(note["properties"])
+                                Properties = FromJson(note["properties"]),
                             };
 
-                            if (note.TryGetValue("phonemes", out var phonemes))
+                            // 当前格式：钉死音素为结构化双列表 leadingPhonemes/bodyPhonemes（各含 duration/stretchWeight），
+                            //   结合线为 note 级 bodyOffset（有符号）。
+                            // v<1（legacy 1.x）：单 phonemes 数组，startTime/endTime（相对音符头的秒，音符头=0）。与 legacy 引擎回显同一套
+                            //   降级逻辑：时长 = endTime − startTime；按区间中点 < 音符头（(start+end)/2<0）的连续前缀判引导、其余归主体；
+                            //   ① 至少一个拍后音素（全归引导则末个挪进主体）；② 首个拍后音素 w=1（弹性核填满音符）、其余 w=0；
+                            //   bodyOffset = 主体首起点（rel 音符头，不吸头、保真实分界）。
+                            if (version < 1)
                             {
-                                foreach (JObject phoneme in phonemes)
+                                if (note.TryGetValue("phonemes", out var phonemes))
                                 {
-                                    var phonemeInfo = new PhonemeInfo()
+                                    var items = new List<(PhonemeInfo Info, double Start, double End)>();
+                                    foreach (JObject phoneme in phonemes)
                                     {
-                                        StartTime = (double)phoneme["startTime"],
-                                        EndTime = (double)phoneme["endTime"],
-                                        Symbol = (string)phoneme["symbol"],
-                                    };
-
-                                    noteInfo.Phonemes.Add(phonemeInfo);
+                                        double startTime = (double?)phoneme["startTime"] ?? 0;
+                                        double endTime = (double?)phoneme["endTime"] ?? 0;
+                                        items.Add((new PhonemeInfo()
+                                        {
+                                            Symbol = (string)phoneme["symbol"] ?? "",
+                                            Duration = Math.Max(0, endTime - startTime),
+                                            Properties = phoneme.TryGetValue("properties", out var pp) ? FromJson(pp) : null,
+                                        }, startTime, endTime));
+                                    }
+                                    SplitLegacyPhonemes(items, noteInfo);
                                 }
+                            }
+                            else
+                            {
+                                if (note.TryGetValue("leadingPhonemes", out var lp))
+                                    foreach (JObject phoneme in lp) noteInfo.LeadingPhonemes.Add(ReadPhoneme(phoneme));
+                                if (note.TryGetValue("bodyPhonemes", out var bp))
+                                    foreach (JObject phoneme in bp) noteInfo.BodyPhonemes.Add(ReadPhoneme(phoneme));
+                                noteInfo.BodyOffset = (double?)note["bodyOffset"] ?? 0;
                             }
 
                             midiPartInfo.Notes.Add(noteInfo);
@@ -145,7 +177,7 @@ internal class TuneLabProject : IImportFormat, IExportFormat
                                     flag = !flag;
                                 }
 
-                                midiPartInfo.Pitch.Add(line);
+                                midiPartInfo.Pitch.Segments.Add(line);
                             }
                         }
 
@@ -172,38 +204,45 @@ internal class TuneLabProject : IImportFormat, IExportFormat
                                     }
                                 }
 
+                                // 外层键 = effect 实例稳定 id（EffectInfo.Id）。
+                                if (vibrato.TryGetValue("affectedEffectAutomations", out var affectedEffectAutomations))
+                                {
+                                    foreach (JProperty slot in affectedEffectAutomations.Children())
+                                    {
+                                        var slotTracks = new Map<string, double>();
+                                        foreach (JProperty property in slot.Value.Children())
+                                            slotTracks.Add(property.Name, (double)property.Value);
+                                        vibratoInfo.AffectedEffectAutomations.Add(slot.Name, slotTracks);
+                                    }
+                                }
+
                                 midiPartInfo.Vibratos.Add(vibratoInfo);
                             }
                         }
 
                         if (part.TryGetValue("automations", out var automations))
+                            DataInfoJsonUtils.ReadAutomations(automations, midiPartInfo.Automations);
+
+                        if (part.TryGetValue("piecewiseAutomations", out var piecewiseAutomations))
+                            ReadJsonPiecewiseAutomations(piecewiseAutomations, midiPartInfo.PiecewiseAutomations);
+
+                        if (part.TryGetValue("effects", out var effects))
                         {
-                            foreach (JProperty property in automations.Children())
+                            foreach (JObject effect in effects.ToArray())
                             {
-                                var automationInfo = new AutomationInfo();
-
-                                var key = property.Name;
-                                var automation = property.Value;
-
-                                automationInfo.DefaultValue = (double)automation["default"];
-
-                                var values = automation["values"].ToArray();
-                                bool flag = false;
-                                double x = 0;
-                                foreach (double value in values)
+                                var effectInfo = new EffectInfo()
                                 {
-                                    if (flag)
-                                    {
-                                        automationInfo.Points.Add(new Point(x, value));
-                                    }
-                                    else
-                                    {
-                                        x = value;
-                                    }
-                                    flag = !flag;
-                                }
-
-                                midiPartInfo.Automations.Add(key, automationInfo);
+                                    Id = (string?)effect["id"] ?? string.Empty,
+                                    Type = (string?)effect["type"] ?? string.Empty,
+                                    IsEnabled = (bool?)effect["enabled"] ?? true,
+                                };
+                                if (effect.TryGetValue("properties", out var effectProperties))
+                                    effectInfo.Properties = FromJson(effectProperties);
+                                if (effect.TryGetValue("automations", out var effectAutomations))
+                                    DataInfoJsonUtils.ReadAutomations(effectAutomations, effectInfo.Automations);
+                                if (effect.TryGetValue("piecewiseAutomations", out var effectPiecewise))
+                                    ReadJsonPiecewiseAutomations(effectPiecewise, effectInfo.PiecewiseAutomations);
+                                midiPartInfo.Effects.Add(effectInfo);
                             }
                         }
 
@@ -223,7 +262,19 @@ internal class TuneLabProject : IImportFormat, IExportFormat
 
                     partInfo.Name = (string)part["name"];
                     partInfo.Pos = (int)part["pos"];
-                    partInfo.Dur = (int)part["dur"];
+                    // 几何字段由版本号唯一决定（不按字段存在与否猜测）：
+                    //   v<1（legacy 1.x）：只存 dur、无前向裁剪概念 → 锚点即起点（StartOffset=0）、终点 = 锚点 + dur。
+                    //   v≥1（当前 2.0.0）：锚点模型 startOffset/endOffset。
+                    if (version < 1)
+                    {
+                        partInfo.StartOffset = 0;
+                        partInfo.EndOffset = (double)part["dur"];
+                    }
+                    else
+                    {
+                        partInfo.StartOffset = (double)part["startOffset"];
+                        partInfo.EndOffset = (double)part["endOffset"];
+                    }
 
                     trackInfo.Parts.Add(partInfo);
                 }
@@ -231,12 +282,39 @@ internal class TuneLabProject : IImportFormat, IExportFormat
                 projectInfo.Tracks.Add(trackInfo);
             }
 
-            return projectInfo;
+            if (project.TryGetValue("exportConfig", out var exportConfig) && exportConfig is JObject exportConfigObj)
+            {
+                if (exportConfigObj.TryGetValue("exportPath", out var exportPath))
+                    export.ExportPath = (string)exportPath;
+                if (exportConfigObj.TryGetValue("fileName", out var fileName))
+                    export.FileName = (string)fileName;
+                if (exportConfigObj.TryGetValue("format", out var format))
+                    export.Format = (string)format;
+                if (exportConfigObj.TryGetValue("sampleRate", out var sampleRate))
+                    export.SampleRate = (int)sampleRate;
+                if (exportConfigObj.TryGetValue("bitDepth", out var bitDepth))
+                    export.BitDepth = (int)bitDepth;
+                if (exportConfigObj.TryGetValue("bitrate", out var bitrate))
+                    export.Bitrate = (int)bitrate;
+                if (exportConfigObj.TryGetValue("masterExportEnabled", out var masterExportEnabled))
+                    export.MasterExportEnabled = (bool)masterExportEnabled;
+                if (exportConfigObj.TryGetValue("masterExportChannels", out var masterExportChannels))
+                    export.MasterExportChannels = (int)masterExportChannels;
+            }
+
+            return file;
         }
     }
 
-    public Stream Serialize(ProjectInfo projectInfo)
+    // 通用 musical 出口：用默认空 editor/export 写（交换格式不携带 app 私有元数据）。
+    public void Serialize(Stream output, ProjectInfo projectInfo)
+        => SerializeNative(output, new NativeProjectFile { Project = projectInfo });
+
+    public void SerializeNative(Stream output, NativeProjectFile file)
     {
+        // JSON 格式历史上不写 playhead：file.Editor 被忽略（行为保持）。
+        var projectInfo = file.Project;
+        var export = file.Export;
         var project = new JObject();
         project.Add("version", CURRENT_VERSION);
 
@@ -274,6 +352,11 @@ internal class TuneLabProject : IImportFormat, IExportFormat
             track.Add("solo", trackInfo.Solo);
             track.Add("color", trackInfo.Color);
             track.Add("asRefer", trackInfo.AsRefer);
+            // 逐轨导出开关只有宿主内部子类才带（通用格式插件产出的基类 info 没有）；缺则写默认值，
+            // 磁盘键位不变。
+            var trackExport = trackInfo as TuneLab.Data.NativeTrackInfo ?? new TuneLab.Data.NativeTrackInfo();
+            track.Add("exportEnabled", trackExport.ExportEnabled);
+            track.Add("exportChannels", trackExport.ExportChannels);
 
             var parts = new JArray();
             foreach (var partInfo in trackInfo.Parts)
@@ -281,17 +364,14 @@ internal class TuneLabProject : IImportFormat, IExportFormat
                 var part = new JObject();
                 part.Add("name", partInfo.Name);
                 part.Add("pos", partInfo.Pos);
-                part.Add("dur", partInfo.Dur);
+                part.Add("startOffset", partInfo.StartOffset);
+                part.Add("endOffset", partInfo.EndOffset);
 
                 if (partInfo is MidiPartInfo midiPartInfo)
                 {
                     part.Add("type", "midi");
                     part.Add("gain", midiPartInfo.Gain);
-                    part.Add("voice", new JObject()
-                    {
-                        { "type", midiPartInfo.Voice.Type },
-                        { "id", midiPartInfo.Voice.ID },
-                    });
+                    part.Add("voice", DataInfoJsonUtils.ToJson(midiPartInfo.SoundSource));
                     part.Add("properties", ToJson(midiPartInfo.Properties));
 
                     var notes = new JArray();
@@ -304,46 +384,21 @@ internal class TuneLabProject : IImportFormat, IExportFormat
                         note.Add("lyric", noteInfo.Lyric);
                         note.Add("pronunciation", noteInfo.Pronunciation);
                         note.Add("properties", ToJson(noteInfo.Properties));
-                        if (!noteInfo.Phonemes.IsEmpty())
+                        if (noteInfo.LeadingPhonemes.Count > 0 || noteInfo.BodyPhonemes.Count > 0)
                         {
-                            var phonemes = new JArray();
-                            foreach (var phonemeInfo in noteInfo.Phonemes)
-                            {
-                                var phoneme = new JObject();
-                                phoneme.Add("startTime", phonemeInfo.StartTime);
-                                phoneme.Add("endTime", phonemeInfo.EndTime);
-                                phoneme.Add("symbol", phonemeInfo.Symbol);
-
-                                phonemes.Add(phoneme);
-                            }
-
-                            note.Add("phonemes", phonemes);
+                            note.Add("bodyOffset", noteInfo.BodyOffset);   // note 级结合线偏移（有符号）
+                            note.Add("leadingPhonemes", WritePhonemes(noteInfo.LeadingPhonemes));
+                            note.Add("bodyPhonemes", WritePhonemes(noteInfo.BodyPhonemes));
                         }
 
                         notes.Add(note);
                     }
                     part.Add("notes", notes);
 
-                    var automations = new JObject();
-                    foreach (var automationInfo in midiPartInfo.Automations)
-                    {
-                        var automation = new JObject();
-                        automation.Add("default", automationInfo.Value.DefaultValue);
-
-                        var values = new JArray();
-                        foreach (var pointInfo in automationInfo.Value.Points)
-                        {
-                            values.Add(pointInfo.X);
-                            values.Add(pointInfo.Y);
-                        }
-                        automation.Add("values", values);
-
-                        automations.Add(automationInfo.Key, automation);
-                    }
-                    part.Add("automations", automations);
+                    part.Add("automations", DataInfoJsonUtils.ToJson(midiPartInfo.Automations));
 
                     var pitch = new JArray();
-                    foreach (var lineInfo in midiPartInfo.Pitch)
+                    foreach (var lineInfo in midiPartInfo.Pitch.Segments)
                     {
                         var values = new JArray();
                         foreach (var pointInfo in lineInfo)
@@ -377,9 +432,44 @@ internal class TuneLabProject : IImportFormat, IExportFormat
                             vibrato.Add("affectedAutomations", affectiveAutomations);
                         }
 
+                        if (vibratoInfo.AffectedEffectAutomations.Count != 0)
+                        {
+                            var affectedEffectAutomations = new JObject();
+                            foreach (var slot in vibratoInfo.AffectedEffectAutomations)
+                            {
+                                var slotTracks = new JObject();
+                                foreach (var kvp in slot.Value)
+                                    slotTracks.Add(kvp.Key, kvp.Value);
+                                affectedEffectAutomations.Add(slot.Key, slotTracks);
+                            }
+                            vibrato.Add("affectedEffectAutomations", affectedEffectAutomations);
+                        }
+
                         vibratos.Add(vibrato);
                     }
                     part.Add("vibratos", vibratos);
+
+                    // 空集合不落键（多数 part 无 effect/分段轨；读侧缺键 = 默认空，语义一致）。
+                    if (midiPartInfo.PiecewiseAutomations.Count > 0)
+                        part.Add("piecewiseAutomations", PiecewiseAutomationsToJson(midiPartInfo.PiecewiseAutomations));
+
+                    if (midiPartInfo.Effects.Count > 0)
+                    {
+                        var effects = new JArray();
+                        foreach (var effectInfo in midiPartInfo.Effects)
+                        {
+                            var effect = new JObject();
+                            effect.Add("id", effectInfo.Id);
+                            effect.Add("type", effectInfo.Type);
+                            effect.Add("enabled", effectInfo.IsEnabled);
+                            effect.Add("properties", ToJson(effectInfo.Properties));
+                            effect.Add("automations", DataInfoJsonUtils.ToJson(effectInfo.Automations));
+                            if (effectInfo.PiecewiseAutomations.Count > 0)
+                                effect.Add("piecewiseAutomations", PiecewiseAutomationsToJson(effectInfo.PiecewiseAutomations));
+                            effects.Add(effect);
+                        }
+                        part.Add("effects", effects);
+                    }
                 }
                 else if (partInfo is AudioPartInfo audioPartInfo)
                 {
@@ -395,63 +485,121 @@ internal class TuneLabProject : IImportFormat, IExportFormat
         }
         project.Add("tracks", tracks);
 
-        return new MemoryStream(Encoding.UTF8.GetBytes(project.ToString(Formatting.None)));
+        var exportConfig = new JObject();
+        exportConfig.Add("exportPath", export.ExportPath);
+        exportConfig.Add("fileName", export.FileName);
+        exportConfig.Add("format", export.Format);
+        exportConfig.Add("sampleRate", export.SampleRate);
+        exportConfig.Add("bitDepth", export.BitDepth);
+        exportConfig.Add("bitrate", export.Bitrate);
+        exportConfig.Add("masterExportEnabled", export.MasterExportEnabled);
+        exportConfig.Add("masterExportChannels", export.MasterExportChannels);
+        project.Add("exportConfig", exportConfig);
+
+        var bytes = Encoding.UTF8.GetBytes(project.ToString(Formatting.None));
+        output.Write(bytes, 0, bytes.Length);
     }
 
-    PropertyObject FromJson(JToken jToken)
+    // v<1 legacy 单音素数组按位置降级分双列表（与 legacy 引擎回显同一套）：中点 < 音符头（start+end<0）的连续前缀 = 引导；
+    // ① 至少一个拍后音素（全归引导则末个挪进主体）；② 首个拍后音素 w=1（弹性核填满音符）、其余 w=0；
+    // bodyOffset = 主体首起点（rel 音符头，不吸头、保真实分界）。items 的 Info 是引用，就地设 StretchWeight。
+    static void SplitLegacyPhonemes(List<(PhonemeInfo Info, double Start, double End)> items, NoteInfo noteInfo)
     {
-        var map = new Map<string, PropertyValue>();
-
-        foreach (JProperty property in jToken.Children())
+        int n = items.Count;
+        if (n == 0) { noteInfo.BodyOffset = 0; return; }
+        int leadCount = 0;
+        for (int i = 0; i < n; i++) { if ((items[i].Start + items[i].End) < 0) leadCount = i + 1; else break; }
+        if (leadCount >= n) leadCount = n - 1;
+        for (int i = 0; i < n; i++)
         {
-            var key = property.Name;
-            var value = property.Value;
-            switch (value.Type)
-            {
-                case JTokenType.Boolean:
-                    map.Add(key, (bool)value);
-                    break;
-                case JTokenType.Integer:
-                    map.Add(key, (int)value);
-                    break;
-                case JTokenType.Float:
-                    map.Add(key, (double)value);
-                    break;
-                case JTokenType.String:
-                    map.Add(key, (string)value);
-                    break;
-                case JTokenType.Object:
-                    map.Add(key, FromJson(value));
-                    break;
-            }
+            items[i].Info.StretchWeight = i == leadCount ? 1 : 0;
+            if (i < leadCount) noteInfo.LeadingPhonemes.Add(items[i].Info); else noteInfo.BodyPhonemes.Add(items[i].Info);
         }
-        return new(map);
+        noteInfo.BodyOffset = items[leadCount].Start;
     }
 
-    JObject ToJson(PropertyObject properties)
+    // 当前格式单音素读：duration/stretchWeight + per-phoneme 引擎自定义属性（引导 / 主体归属由所属列表给）。
+    PhonemeInfo ReadPhoneme(JObject phoneme) => new()
     {
-        var json = new JObject();
-        foreach (var property in properties.Map)
+        Symbol = (string)phoneme["symbol"] ?? "",
+        Duration = (double?)phoneme["duration"] ?? 0,
+        StretchWeight = (double?)phoneme["stretchWeight"] ?? 0,
+        Properties = phoneme.TryGetValue("properties", out var props) ? FromJson(props) : null,
+    };
+
+    JArray WritePhonemes(IReadOnlyList<PhonemeInfo> phonemes)
+    {
+        var array = new JArray();
+        foreach (var phonemeInfo in phonemes)
         {
-            var key = property.Key;
-            var value = property.Value;
-            if (value.ToObject(out var propertyObject))
+            var phoneme = new JObject
             {
-                json.Add(key, ToJson(propertyObject));
-            }
-            else if (value.ToBool(out var boolValue))
-            {
-                json.Add(key, boolValue);
-            }
-            else if (value.ToDouble(out var doubleValue))
-            {
-                json.Add(key, doubleValue);
-            }
-            else if (value.ToString(out var strinValue))
-            {
-                json.Add(key, strinValue);
-            }
+                { "symbol", phonemeInfo.Symbol },
+                { "duration", phonemeInfo.Duration },
+                { "stretchWeight", phonemeInfo.StretchWeight },
+            };
+            // per-phoneme 引擎自定义属性（空则省略，pay-as-you-go）。
+            if (phonemeInfo.Properties is { } phonemeProps && phonemeProps.Map.Count > 0)
+                phoneme.Add("properties", ToJson(phonemeProps));
+            array.Add(phoneme);
         }
-        return json;
+        return array;
     }
+
+    // —— 分段轨的 JSON 形辅助（effect 级与 part 级共用；automation 轨/音源身份的叶子读写在共用件 DataInfoJsonUtils）——
+
+    static List<List<Point>> ReadJsonLines(JToken linesToken)
+    {
+        var lines = new List<List<Point>>();
+        foreach (JArray values in linesToken.ToArray())
+        {
+            var line = new List<Point>();
+            bool flag = false;
+            double x = 0;
+            foreach (double value in values)
+            {
+                if (flag)
+                    line.Add(new Point(x, value));
+                else
+                    x = value;
+                flag = !flag;
+            }
+            lines.Add(line);
+        }
+        return lines;
+    }
+
+    static void ReadJsonPiecewiseAutomations(JToken token, Map<string, PiecewiseAutomationInfo> map)
+    {
+        foreach (JProperty property in token.Children())
+            map.Add(property.Name, new PiecewiseAutomationInfo { Segments = ReadJsonLines(property.Value) });
+    }
+
+    static JArray LinesToJson(List<List<Point>> lines)
+    {
+        var array = new JArray();
+        foreach (var line in lines)
+        {
+            var values = new JArray();
+            foreach (var point in line)
+            {
+                values.Add(point.X);
+                values.Add(point.Y);
+            }
+            array.Add(values);
+        }
+        return array;
+    }
+
+    static JObject PiecewiseAutomationsToJson(Map<string, PiecewiseAutomationInfo> map)
+    {
+        var piecewise = new JObject();
+        foreach (var kvp in map)
+            piecewise.Add(kvp.Key, LinesToJson(kvp.Value.Segments));
+        return piecewise;
+    }
+
+    // PropertyObject ↔ JSON 走全仓唯一共用转换（含 PropertyArray 臂），语义与 CBOR 版对齐。
+    static PropertyObject FromJson(JToken? jToken) => PropertyJsonUtils.ToPropertyObject(jToken);
+    static JObject ToJson(PropertyObject properties) => PropertyJsonUtils.ToJson(properties);
 }

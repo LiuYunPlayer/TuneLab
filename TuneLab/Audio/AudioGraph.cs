@@ -6,9 +6,26 @@ using System.Threading.Tasks;
 
 namespace TuneLab.Audio;
 
-internal class AudioGraph(int samplingRate = 44100)
+internal class AudioGraph()
 {
-    public int SamplingRate => samplingRate;
+    public int SampleRate 
+    {
+        get => mSampleRate;
+        set
+        {
+            mSampleRate = value;
+            lock (mTrackLockObject)
+            {
+                foreach (var track in mTracks)
+                {
+                    foreach (var audioSource in track.AudioSources)
+                    {
+                        audioSource.OnSampleRateChanged();
+                    }
+                }
+            }
+        }
+    }
 
     public IReadOnlyCollection<IAudioTrack> Tracks => mTracks;
 
@@ -36,7 +53,7 @@ internal class AudioGraph(int samplingRate = 44100)
         float rightVolume = (float)(volume * (1 + pan));
         foreach (var audioSource in track.AudioSources)
         {
-            int audioSourceStart = (int)(audioSource.StartTime * SamplingRate);
+            int audioSourceStart = (int)(audioSource.StartTime * SampleRate);
             int audioSourceEnd = audioSourceStart + audioSource.SampleCount;
             if (audioSourceEnd < position)
                 continue;
@@ -96,17 +113,22 @@ internal class AudioGraph(int samplingRate = 44100)
     {
         get
         {
-            double endTime = 0;
-            foreach (var track in mTracks)
+            // 与 AddTrack / RemoveTrack / MixData 同一把锁。这里原先是本类里唯一不加锁的枚举，
+            // 于是「渲染期间加一条轨」能让它当场抛 Collection was modified。
+            lock (mTrackLockObject)
             {
-                endTime = Math.Max(endTime, track.EndTime);
+                double endTime = 0;
+                foreach (var track in mTracks)
+                {
+                    endTime = Math.Max(endTime, track.EndTime);
+                }
+                endTime += 1;
+                return endTime;
             }
-            endTime += 1;
-            return endTime;
         }
     }
 
-
+    int mSampleRate = 44100;
     List<IAudioTrack> mTracks = [];
 
     readonly object mTrackLockObject = new();

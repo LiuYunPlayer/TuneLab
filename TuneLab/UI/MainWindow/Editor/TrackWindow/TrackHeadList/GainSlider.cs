@@ -1,7 +1,6 @@
 ﻿using Avalonia.Controls.Primitives;
 using Avalonia.Media;
 using Avalonia;
-using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -9,10 +8,9 @@ using System.Threading.Tasks;
 using TuneLab.GUI.Components;
 using TuneLab.GUI;
 using TuneLab.Utils;
-using TuneLab.Base.Science;
 using Avalonia.Controls;
-using TuneLab.Base.Utils;
-using Avalonia.Threading;
+
+using Point = Avalonia.Point;
 
 namespace TuneLab.UI;
 
@@ -21,12 +19,9 @@ internal class GainSlider : AbstractSlider
     public GainSlider()
     {
         Thumb = new GainThumb(this);
-        mDirtyHandler.OnReset += SetupTip;
-        mDirtyHandler.OnDirty += () =>
-        {
-            Dispatcher.UIThread.Post(mDirtyHandler.Reset, DispatcherPriority.Normal);
-        };
-        ValueDisplayed.Subscribe(mDirtyHandler.SetDirty);
+        // tooltip 跟随显示值合拍更新（单级）：拖动中每帧的值变化并成一拍一次重设。
+        mTipRefresh = new(SetupTip);
+        ValueDisplayed.Subscribe(mTipRefresh.InvalidateStructure);
     }
 
     private void SetupTip()
@@ -39,8 +34,8 @@ internal class GainSlider : AbstractSlider
         ToolTip.SetTip(this, Value.ToString("+0.00dB;-0.00dB"));
     }
 
-    protected override Point StartPoint => new(2, Bounds.Height / 2);
-    protected override Point EndPoint => new(Bounds.Width - 2, Bounds.Height / 2);
+    protected override Point GetStartPoint(Size size) => new(2, size.Height / 2);
+    protected override Point GetEndPoint(Size size) => new(size.Width - 2, size.Height / 2);
 
     public override void Render(DrawingContext context)
     {
@@ -72,5 +67,5 @@ internal class GainSlider : AbstractSlider
         }
     }
 
-    DirtyHandler mDirtyHandler = new();
+    readonly ViewRefreshScheduler mTipRefresh;
 }
