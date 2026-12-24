@@ -11,13 +11,17 @@ using TuneLab.Commands;
 
 namespace TuneLab.Bridge;
 
-// 一条命令桥连接的整个生命：握手 → 收请求 → 跑命令 → 回结果。一次只服务一个连接（外部 agent 是串行的；
-// 并发连接的隔离留到真有需求再说）。
+// 一条命令桥连接的整个生命：握手 → 收请求 → 跑命令 → 回结果。每个客户端单独握手，
+// 反向确认也只在发起命令的连接上完成。
 //
 // 这是命令面的【第三个入口】（前两个是侧栏 agent 与将来的 headless），故它只做入口该做的三件事：
 // 认证、把线上的参数交给命令、把 CommandResult 翻回线上。判据、措辞、闸门流程一概不在这里。
 internal sealed class BridgeSession(Stream stream, string token)
 {
+    // 多个入口共享一个编辑器。串行化整个命令（含确认），避免把根据旧状态批准的
+    // 操作套到另一客户端刚切换的工程上。握手、自省和接收确认答复不占用它。
+    static readonly SemaphoreSlim sExecutionGate = new(1, 1);
+
     bool mAuthorized;
     int mNextRequestId;
     // 宿主 → 客户端的在途请求（目前只有授权确认）：按 id 等对方的响应。读循环与命令那一侧是两条
@@ -28,6 +32,15 @@ internal sealed class BridgeSession(Stream stream, string token)
     readonly SemaphoreSlim mWriteLock = new(1, 1);
 
     public async Task RunAsync(CancellationToken cancellationToken)
+    {
+        // 读到 EOF 或断流时，取消这个客户端排队中的请求和未完成的确认。
+        // 否则断开的客户端可能永远占住编辑器。
+        using var session = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try { await ReadLoopAsync(session.Token); }
+        finally { await session.CancelAsync(); }
+    }
+
+    async Task ReadLoopAsync(CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -102,7 +115,13 @@ internal sealed class BridgeSession(Stream stream, string token)
                     return BridgeProtocol.Result(id, new JsonObject { ["commands"] = DescribeCommands() });
 
                 case BridgeProtocol.MethodCommandExecute:
-                    return await ExecuteAsync(id, parameters, cancellationToken);
+                    await sExecutionGate.WaitAsync(cancellationToken);
+                    try
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        return await ExecuteAsync(id, parameters, cancellationToken);
+                    }
+                    finally { sExecutionGate.Release(); }
 
                 default:
                     return BridgeProtocol.Error(id, BridgeProtocol.ErrorMethodNotFound, "unknown method \"" + method + "\".");
@@ -184,20 +203,28 @@ internal sealed class BridgeSession(Stream stream, string token)
         lock (mPendingLock)
             mPending[requestId] = tcs;
 
-        await SendAsync(BridgeProtocol.Request(requestId, BridgeProtocol.MethodAuthorizationConfirm, new JsonObject
+        JsonNode? answer;
+        try
         {
-            // 动作短语是命令面给的那一句（"change the setting X to 3"），客户端原样打给用户就行——
-            // 措辞在命令面只有一份，故 CLI 问的与侧栏卡片写的是同一件事。
-            ["actionPhrase"] = request.ActionPhrase(),
-            ["kind"] = request.Kind.ToString(),
-            ["count"] = request.Count,
-            ["target"] = request.Target,
-            ["newValue"] = request.NewValue,
-            ["secondaryTarget"] = request.SecondaryTarget,
-        }), cancellationToken);
+            await SendAsync(BridgeProtocol.Request(requestId, BridgeProtocol.MethodAuthorizationConfirm, new JsonObject
+            {
+                // 动作短语是命令面给的那一句（"change the setting X to 3"），客户端原样打给用户就行——
+                // 措辞在命令面只有一份，故 CLI 问的与侧栏卡片写的是同一件事。
+                ["actionPhrase"] = request.ActionPhrase(),
+                ["kind"] = request.Kind.ToString(),
+                ["count"] = request.Count,
+                ["target"] = request.Target,
+                ["newValue"] = request.NewValue,
+                ["secondaryTarget"] = request.SecondaryTarget,
+            }), cancellationToken);
 
-        using var registration = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
-        var answer = await tcs.Task;
+            answer = await tcs.Task.WaitAsync(cancellationToken);
+        }
+        finally
+        {
+            lock (mPendingLock)
+                mPending.Remove(requestId);
+        }
         var decision = (answer as JsonObject)?["decision"]?.GetValue<string>();
         return decision switch
         {

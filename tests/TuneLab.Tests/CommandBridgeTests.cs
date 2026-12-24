@@ -85,6 +85,96 @@ public class CommandBridgeTests
     static JsonObject Result(JsonObject message) => message["result"]!.AsObject();
     static JsonObject Error(JsonObject message) => message["error"]!.AsObject();
 
+    // 跑实际监听器，两个客户端共用管道名和请求编号。不接触用户的凭据文件。
+    sealed class Listener : IAsyncDisposable
+    {
+        readonly BridgeCredentials mCredentials = new("TL." + Guid.NewGuid().ToString("N"), Token, Environment.ProcessId);
+        readonly CancellationTokenSource mStop = new(TimeSpan.FromSeconds(15));
+        readonly Task mListening;
+
+        public Listener() => mListening = CommandBridge.ListenAsync(mCredentials, mStop.Token);
+
+        public async Task<NamedPipeClientStream> ConnectAsync()
+        {
+            var client = new NamedPipeClientStream(".", mCredentials.PipeName, PipeDirection.InOut,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            try { await client.ConnectAsync(5000, mStop.Token); }
+            catch { client.Dispose(); throw; }
+            return client;
+        }
+
+        public Task Send(NamedPipeClientStream client, JsonObject message)
+            => BridgeProtocol.WriteAsync(client, message, mStop.Token);
+
+        public async Task<JsonObject> Receive(NamedPipeClientStream client)
+            => await BridgeProtocol.ReadAsync(client, mStop.Token) ?? throw new System.IO.EndOfStreamException();
+
+        public async Task<JsonObject> Hello(NamedPipeClientStream client, string token = Token)
+        {
+            await Send(client, BridgeProtocol.Request(1, BridgeProtocol.MethodHello, new() { ["token"] = token }));
+            return await Receive(client);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            mStop.Cancel();
+            await mListening.WaitAsync(TimeSpan.FromSeconds(5));
+            mStop.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task IdleClientDoesNotBlockOtherClientsOrShareItsHandshake()
+    {
+        await using var listener = new Listener();
+        using var first = await listener.ConnectAsync();
+        Assert.NotNull(Result(await listener.Hello(first))["version"]);
+
+        using var second = await listener.ConnectAsync();
+        Assert.Equal(BridgeProtocol.ErrorUnauthorized, Error(await listener.Hello(second, "wrong"))["code"]!.GetValue<int>());
+        await listener.Send(second, BridgeProtocol.Request(2, BridgeProtocol.MethodCommandsList));
+        Assert.Equal(BridgeProtocol.ErrorUnauthorized, Error(await listener.Receive(second))["code"]!.GetValue<int>());
+        Assert.NotNull(Result(await listener.Hello(second))["version"]);
+
+        foreach (var client in new[] { second, first })
+        {
+            await listener.Send(client, BridgeProtocol.Request(3, BridgeProtocol.MethodCommandExecute,
+                new() { ["path"] = "docs script-api" }));
+            Assert.NotNull(Result(await listener.Receive(client))["data"]);
+        }
+    }
+
+    [Fact]
+    public async Task ConfirmationsStayOnTheirOwnConnectionAndDisconnectReleasesEditor()
+    {
+        using var ceiling = Ceiling("Confirm");
+        await using var listener = new Listener();
+        using var first = await listener.ConnectAsync();
+        using var second = await listener.ConnectAsync();
+        await listener.Hello(first);
+        await listener.Hello(second);
+
+        JsonObject Edit() => BridgeProtocol.Request(2, BridgeProtocol.MethodCommandExecute, new()
+        {
+            ["path"] = "setting set",
+            ["arguments"] = new JsonObject { ["key"] = "AutoSaveInterval", ["value"] = OtherThanCurrent() },
+            ["authorization"] = BridgeProtocol.AuthConfirm,
+        });
+        await listener.Send(first, Edit());
+        var question = await listener.Receive(first);
+        Assert.Equal(BridgeProtocol.MethodAuthorizationConfirm, question["method"]!.GetValue<string>());
+
+        // 同一负号 id 从另一条连接答复无效。用握手作为有序屏障，不用睡眠猜执行时序。
+        await listener.Send(second, BridgeProtocol.Result(question["id"], new JsonObject { ["decision"] = BridgeProtocol.DecisionReject }));
+        await listener.Send(second, Edit());
+        Assert.NotNull(Result(await listener.Hello(second))["version"]);
+        first.Dispose();
+        var next = await listener.Receive(second);
+        Assert.Equal(BridgeProtocol.MethodAuthorizationConfirm, next["method"]!.GetValue<string>());
+        await listener.Send(second, BridgeProtocol.Result(next["id"], new JsonObject { ["decision"] = BridgeProtocol.DecisionReject }));
+        Assert.Equal("refused", Result(await listener.Receive(second))["data"]!["outcome"]!.GetValue<string>());
+    }
+
     // ── 门槛
 
     [Fact]
