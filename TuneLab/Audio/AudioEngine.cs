@@ -102,8 +102,27 @@ internal static class AudioEngine
         SetDeviceToPlaybackHandler();
     }
 
+    // 只控制本地监听。工程合成、导出和宿主分轨读取都不经过本机播放设备。
+    static volatile bool sHostMonitoring;
+    internal static bool HostMonitoring => sHostMonitoring;
+
+    internal static void SetHostMonitoring(bool enabled)
+    {
+        if (sHostMonitoring == enabled)
+            return;
+        sHostMonitoring = enabled;
+        if (enabled)
+        {
+            if (IsPlaying)
+                Pause();
+            AudioPlayer.ClearPreview();
+        }
+    }
+
     public static void Play()
     {
+        if (HostMonitoring)
+            return;
         mAudioSampleProvider.IsPlaying = true;
         PlayStateChanged?.Invoke();
     }
@@ -296,6 +315,8 @@ internal static class AudioEngine
 
     public static void PlayKeySample(int keyNumber)
     {
+        if (HostMonitoring)
+            return;
         var keyIndex = keyNumber - MusicTheory.MIN_PITCH;
         if ((uint)keyIndex >= mKeySamples.Length)
             return;
@@ -465,6 +486,11 @@ internal static class AudioEngine
 
         public void Read(float[] buffer, int offset, int count)
         {
+            if (HostMonitoring)
+            {
+                Array.Clear(buffer, offset, count * 2);
+                return;
+            }
             if (IsPlaying)
             {
                 lock (mSeekLockObject)
