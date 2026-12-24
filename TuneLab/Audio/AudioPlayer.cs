@@ -9,6 +9,12 @@ namespace TuneLab.Audio;
 
 internal class AudioPlayer
 {
+    public void ClearPreview()
+    {
+        lock (mLockObject)
+            mAudioClips.Clear();
+    }
+
     public void Play(IAudioData audio)
     {
         lock (mLockObject)

@@ -65,6 +65,12 @@ internal class FunctionBar : LayerPanel
                 playButton.Switched.Subscribe(() => { if (playButton.IsChecked) AudioEngine.Play(); else AudioEngine.Pause(); SetupToolTip(playButton, AudioEngine.IsPlaying ? "Pause".Tr(this) : "Play".Tr(this)); });
                 AudioEngine.PlayStateChanged += () => { playButtonIconItem.Icon = AudioEngine.IsPlaying ? Assets.Pause : Assets.Play; playButton.Display(AudioEngine.IsPlaying); SetupToolTip(playButton, AudioEngine.IsPlaying ? "Pause".Tr(this) : "Play".Tr(this));};
                 audioControlPanel.Children.Add(playButton);
+                if (OperatingSystem.IsMacOS() && dependency is Editor editor)
+                {
+                    var mode = new Avalonia.Controls.Button { IsVisible = false, Height = 30 };
+                    _ = new Daw.DawLink(editor, mode, enabled => playButton.IsEnabled = enabled);
+                    audioControlPanel.Children.Add(mode);
+                }
 
                 var autoPageButton = new AutoPageButton(mDependency.PlayScrollTarget) { Width = 36, Height = 36 };
 
